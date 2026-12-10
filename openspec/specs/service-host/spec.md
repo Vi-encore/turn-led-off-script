@@ -64,11 +64,15 @@ When the service exits without being asked to, the app SHALL fail all pending re
 - **THEN** the restart delay grows up to 30 seconds and the window shows the last error
 
 ### Requirement: Clean stop
-When the app quits, it SHALL send `shutdown`, wait up to 3 seconds for the service to exit and then kill it. The app MUST NOT leave a service process running after it exits.
+When the app quits, it SHALL send `shutdown`, wait up to 3 seconds for the service to exit and then kill it. The app MUST NOT leave a service process running after it exits. Closing the main window does not quit the app, so it MUST NOT stop the service.
 
 #### Scenario: User quits
-- **WHEN** the user closes the window
+- **WHEN** the user picks quit in the tray menu
 - **THEN** the service receives `shutdown`, exits, and no service process is left running
+
+#### Scenario: Window closed
+- **WHEN** the user closes the main window
+- **THEN** the service keeps running and the strip stays connected
 
 #### Scenario: PC shutdown
 - **WHEN** Windows shuts down while the app is running
