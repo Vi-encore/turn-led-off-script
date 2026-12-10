@@ -8,7 +8,11 @@ A Windows app for Bluetooth Low Energy (BLE) LED strips based on the ELK-BLEDOM 
 - An Electron + React app (`app/`) starts the service and gives it a window and a tray icon in Ukrainian or English.
 - `scripts/` holds hardware diagnostics (see [Diagnostics](#-diagnostics)).
 
-The first version of this project was a set of separate scripts (`main.py`, `turn_on/`, `turn_off/`, `red_light_check/`, `find_mac.py`) started from `.bat` files. The service and the app replace them; they are still on the `main` branch history.
+The first version of this project was a set of separate scripts (`main.py`, `turn_on/`, `turn_off/`, `red_light_check/`, `find_mac.py`) started from `.bat` files. The service and the app replace them; they are kept on the [`legacy`](https://github.com/Vi-encore/turn-led-off-script/tree/legacy) branch.
+
+## Download
+
+To just use the app, download `LED-Strip-Setup-<version>.exe` from the [latest release](https://github.com/Vi-encore/turn-led-off-script/releases/latest) and see [Install](#install). The rest of this README is for development.
 
 ## Prerequisites
 
@@ -34,7 +38,7 @@ The first version of this project was a set of separate scripts (`main.py`, `tur
 
 3. Optional: copy `.env.example` to `.env` and put your strip's address there (`MAC_ADDRESS=XX:XX:XX:XX:XX:XX`). Only the service run on its own uses it; in the app you add strips with "Add strip".
 
-## 🧩 LED Service (new, branch `feat/electron-app`)
+## 🧩 LED Service
 
 The `service/` package is one long-running process. It keeps a Bluetooth connection open to every strip (commands take milliseconds instead of 5–25 s), syncs them with Night Light, remembers the last color and brightness of each, and turns them off on PC shutdown and sleep. The Electron app talks to it over stdin/stdout.
 
@@ -73,13 +77,13 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 | Remembered color/brightness of every strip | `%LOCALAPPDATA%\LedStrip\state.json` (override with `--data-dir`) |
 | How and why it works | [docs/service/walkthrough.md](docs/service/walkthrough.md) |
 
-## 🖥 Electron App (new, branch `feat/electron-app`)
+## 🖥 Electron App
 
 A desktop app for the strips: a window with connection status, power, color, brightness and Night Light sync, a "My strips" section to add strips and make groups, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
 ### Install
 
-1. Get `LED Strip Setup <version>.exe` (build it with `npm run dist`, see below).
+1. Download `LED-Strip-Setup-<version>.exe` from the [latest release](https://github.com/Vi-encore/turn-led-off-script/releases/latest), or build `LED Strip Setup <version>.exe` yourself with `npm run dist` (see below).
 2. Run it. The installer is not signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
 3. It installs for your Windows user only, without administrator rights, into `%LOCALAPPDATA%\Programs\LED Strip`, and adds "LED Strip" to the Start menu. Python, Node.js and this repo are not needed on that PC.
 
@@ -91,7 +95,7 @@ A desktop app for the strips: a window with connection status, power, color, bri
 ### Prerequisites (development)
 
 - Node.js 22+ and npm
-- The repo `.venv` with the service installed (see [LED Service](#-led-service-new-branch-feat-electron-app) above)
+- The repo `.venv` with the service installed (see [LED Service](#-led-service) above)
 
 ### Run in development
 

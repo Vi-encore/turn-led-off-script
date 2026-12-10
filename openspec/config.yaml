@@ -26,12 +26,12 @@ context: |
     the installed app owns the startup task. Development still runs the
     service with the repo .venv.
   - Later phases: screen-color sync for video/games (Electron
-    desktopCapturer); maybe GitHub Releases for the installer. After all planned features: rewrite the
+    desktopCapturer); installers are published as GitHub Releases (v0.1.0 first). After all planned features: rewrite the
     desktop app from Electron to Tauri (Rust + WebView2) for a much smaller
     app; keep the React renderer, rewrite the main process in Rust.
 
   Legacy scripts (main.py Night Light polling loop, red_light_check/,
-  turn_on/, turn_off/, find_mac.py) were removed on feat/electron-app;
+  turn_on/, turn_off/, find_mac.py) were removed (the old main is kept on the legacy branch);
   the service and the app replace them. They had these pain points:
   each command reconnected (5-25 s per connect), a Task Scheduler
   shutdown trigger fired after Bluetooth was already down, and they
