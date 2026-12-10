@@ -25,7 +25,7 @@ _read_failed = False  # so an unreadable key produces one warning, not one every
 
 
 def parse_night_light(data: bytes | None) -> bool:
-    # Found experimentally (see legacy red_light_check/): when Night Light is
+    # Found experimentally (see the legacy red_light_check/ in git history): when Night Light is
     # active, byte 23 of the blob becomes 0x10 or 0x13.
     return bool(data) and len(data) > 23 and data[23] in (0x10, 0x13)
 

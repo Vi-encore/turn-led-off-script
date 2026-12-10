@@ -20,11 +20,12 @@ context: |
   - Later phases: screen-color sync for video/games (Electron desktopCapturer),
     device discovery and multiple strips, installer.
 
-  Existing code (legacy, on main): main.py (Night Light polling loop),
-  red_light_check/, turn_on/, turn_off/, find_mac.py, MAC in .env.
-  Known pain points: each command reconnects (5-25 s per connect),
-  Task Scheduler shutdown trigger fires after Bluetooth is already down,
-  launch via .bat files.
+  Legacy scripts (main.py Night Light polling loop, red_light_check/,
+  turn_on/, turn_off/, find_mac.py) were removed on feat/electron-app;
+  the service and the app replace them. They had these pain points:
+  each command reconnected (5-25 s per connect), a Task Scheduler
+  shutdown trigger fired after Bluetooth was already down, and they
+  were launched via .bat files. scripts/ keeps hardware diagnostics.
 
   Author knows JavaScript/React well and some Python. Legacy code comments
   and logs are in Ukrainian; service logs stay in Ukrainian.

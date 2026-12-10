@@ -1,7 +1,7 @@
 """One-off check of the BLEDOM color/brightness bytes on the real strip (task 2.2).
 
 Run:  .venv\\Scripts\\python scripts\\try_commands.py [AA:BB:CC:DD:EE:FF]
-(stop the service and the legacy main.py first: the strip accepts only one
+(close the app or stop the service first: the strip accepts only one
 connection). Watch the strip and compare with what the script prints.
 """
 
