@@ -7,15 +7,23 @@ Turn the strip off when the computer shuts down, restarts or goes to sleep, with
 ## Requirements
 
 ### Requirement: Turning the strip off on Windows shutdown
-When Windows starts shutting down, restarting or signing the user out, the service SHALL send "power off" to the strip while Bluetooth is still running. The service MUST NOT delay the shutdown by more than 5 seconds.
+When Windows starts shutting down, restarting or signing the user out, the service SHALL send "power off" to every connected strip whose group, or the strip itself if ungrouped, has "turn off with the PC" checked, while Bluetooth is still running. The service MUST NOT delay the shutdown by more than 5 seconds in total.
 
 #### Scenario: Regular PC shutdown
-- **WHEN** the strip is connected and the user shuts the PC down from the Start menu
+- **WHEN** the strip is connected, has "turn off with the PC" checked, and the user shuts the PC down from the Start menu
 - **THEN** the strip turns off before the PC powers down
 
 #### Scenario: Strip not connected during shutdown
-- **WHEN** the user shuts the PC down while there is no connection to the strip
+- **WHEN** the user shuts the PC down while a strip with "turn off with the PC" checked has no connection
 - **THEN** the service tries to connect and turn the strip off, but the shutdown is delayed by no more than 5 seconds
+
+#### Scenario: Several strips
+- **WHEN** "Desk" has "turn off with the PC" checked, "Bed" does not, and the PC shuts down
+- **THEN** the strips of "Desk" turn off, and "Bed" stays as it was
+
+#### Scenario: Released strip
+- **WHEN** a strip's connection is switched off and the PC shuts down
+- **THEN** the service sends it nothing and does not try to connect to it
 
 ### Requirement: Delay reason
 While the service turns the strip off during shutdown, Windows SHALL display a clear reason for the delay, for example "Вимикаю LED-стрічку…".
@@ -25,19 +33,30 @@ While the service turns the strip off during shutdown, Windows SHALL display a c
 - **THEN** the service appears there with a clear reason
 
 ### Requirement: Turning the strip off on sleep
-When the PC goes to sleep or hibernation, the service SHALL send "power off" to the strip.
+When the PC goes to sleep or hibernation, the service SHALL send "power off" to every connected strip with "turn off with the PC" checked (on its group or, if ungrouped, on itself).
 
 #### Scenario: Going to sleep
-- **WHEN** the strip is on and the PC goes to sleep
+- **WHEN** the strip is on, has "turn off with the PC" checked, and the PC goes to sleep
 - **THEN** the strip turns off
 
+#### Scenario: Strip that stays on
+- **WHEN** "Bed" is on, has "turn off with the PC" unchecked, and the PC goes to sleep
+- **THEN** "Bed" stays on
+
 ### Requirement: Restoring after sleep
-After the PC wakes up, the service SHALL restore the connection to the strip and, if Night Light sync is enabled and Night Light is active, turn the strip on, waiting up to 2 minutes for the connection because Bluetooth is slow right after waking.
+After the PC wakes up, the service SHALL restore the connections to all connected strips and, if Night Light is active, turn on every group and ungrouped strip that has both Night Light and "turn off with the PC" checked, waiting up to 2 minutes for each connection because Bluetooth is slow right after waking.
 
 #### Scenario: Waking up in the evening
-- **WHEN** the PC wakes up, sync is enabled and Night Light is active
-- **THEN** the service reconnects and turns the strip on
+- **WHEN** the PC wakes up, "Desk" has Night Light and "turn off with the PC" checked, and Night Light is active
+- **THEN** the service reconnects and turns the strips of "Desk" on
 
 #### Scenario: Waking up during the day
 - **WHEN** the PC wakes up and Night Light is inactive
-- **THEN** the service reconnects but does not turn the strip on
+- **THEN** the service reconnects but does not turn any strip on
+
+### Requirement: "Turn off with the PC" setting
+Each group and each ungrouped strip SHALL have a "turn off with the PC" setting. It SHALL be checked for a newly added strip, a newly created group and the strip migrated from the previous version.
+
+#### Scenario: New group
+- **WHEN** the user creates the group "Desk"
+- **THEN** "turn off with the PC" is checked for "Desk"

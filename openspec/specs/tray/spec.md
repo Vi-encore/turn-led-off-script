@@ -7,22 +7,38 @@ Keep the app running in the background with a tray icon: show the strip's state 
 ## Requirements
 
 ### Requirement: Tray icon
-While the app runs, it SHALL show a light-bulb icon in the Windows notification area. The icon SHALL show the strip's state: the bulb filled with the strip's color when the strip is connected and on, only the bulb's outline when it is connected and off, and a faded outline when it is not connected or the service is not ready. Its tooltip SHALL say the same in words.
+While the app runs, it SHALL show a light-bulb icon in the Windows notification area. The bulb SHALL be:
+- filled while a connected strip is on, with the lit strips' shared color, or white when their colors differ;
+- only an outline when strips are connected but all are off;
+- a faded outline when no strip is connected or the service is not ready.
+A small dot SHALL mark it while some strip, not released by the user, is unreachable. The tooltip SHALL say the same in words.
 
 #### Scenario: Strip turned on
-- **WHEN** the strip is connected and turns on with a red color
+- **WHEN** the only strip is connected and turns on with a red color
 - **THEN** the tray icon becomes a bulb filled with red and the tooltip says the strip is on
 
 #### Scenario: Connection lost
-- **WHEN** the connection to the strip is lost
+- **WHEN** the connection to the only strip is lost
 - **THEN** the tray icon becomes faded and the tooltip says there is no connection
 
+#### Scenario: Different colors
+- **WHEN** "Table" is on and red and "Shelf" is on and yellow
+- **THEN** the bulb is filled white
+
+#### Scenario: One of two unreachable
+- **WHEN** "Table" is connected and on, and "Shelf" is disconnected
+- **THEN** the bulb is filled with the color of "Table" and shows the dot, and the tooltip names "Shelf" as not connected
+
 ### Requirement: Tray panel
-A left click on the tray icon SHALL open a small panel next to the icon, inside the screen's work area, with the connection status, power, color, brightness, Night Light sync and a button that opens the main window. The panel SHALL hide when it loses focus, when Escape is pressed, or on another click on the icon. The panel MUST reflect changes made elsewhere (main window, Night Light) while it is open.
+A left click on the tray icon SHALL open a small panel next to the icon, inside the screen's work area. With a single tab it SHALL show the connection status, power, color, brightness and that strip's Night Light checkbox. With several tabs it SHALL list them as rows (name, status, color, power toggle) that expand to color and brightness. It SHALL have a button that opens the main window, SHALL hide on lost focus, Escape or another click on the icon, and MUST reflect changes made elsewhere.
 
 #### Scenario: Quick dim
 - **WHEN** the user left-clicks the tray icon and moves the brightness slider
 - **THEN** the strip's brightness follows, and the main window, if open, shows the new value
+
+#### Scenario: List of groups and strips
+- **WHEN** there are the group "Desk" and the separate strip "Bed", and the user left-clicks the tray icon
+- **THEN** the panel lists "Desk" and "Bed", and switching off "Bed" in its row turns only "Bed" off
 
 #### Scenario: Click elsewhere
 - **WHEN** the panel is open and the user clicks on the desktop
@@ -33,11 +49,11 @@ A left click on the tray icon SHALL open a small panel next to the icon, inside 
 - **THEN** the panel hides and the main window is shown and focused
 
 ### Requirement: Tray menu
-A right click on the tray icon SHALL open a menu with: open the window, turn the strip on or off, Night Light sync (checked when on), start with Windows (checked when on), and quit. Items that cannot work right now (for example power while the strip is not connected) MUST be disabled.
+A right click on the tray icon SHALL open a menu with: open the window, turn all strips on or off, start with Windows (checked when on), and quit. With a single tab the menu SHALL also show its Night Light checkbox. Items that cannot work right now (for example power while no strip is connected) MUST be disabled.
 
 #### Scenario: Turn off from the menu
-- **WHEN** the strip is on and the user picks "turn off" in the tray menu
-- **THEN** the strip turns off and the next menu shows "turn on"
+- **WHEN** some strips are on and the user picks "turn off" in the tray menu
+- **THEN** every connected strip turns off and the next menu shows "turn on"
 
 ### Requirement: Hide to tray
 Closing the main window SHALL hide it, not quit the app; the service MUST keep running. The first time the window is hidden this way, the app SHALL show a notification that it keeps running in the tray, and MUST NOT show it again on later closes. Starting the app again while it runs SHALL show and focus the existing window.

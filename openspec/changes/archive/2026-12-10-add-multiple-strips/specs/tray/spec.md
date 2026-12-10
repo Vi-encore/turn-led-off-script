@@ -4,7 +4,7 @@
 
 ### Requirement: Tray icon
 While the app runs, it SHALL show a light-bulb icon in the Windows notification area. The bulb SHALL be:
-- filled while at least one strip is connected and on, with the strips' color when all lit strips share one color and white when they differ;
+- filled while a connected strip is on, with the lit strips' shared color, or white when their colors differ;
 - only an outline when strips are connected but all are off;
 - a faded outline when no strip is connected or the service is not ready.
 A small dot SHALL mark it while some strip, not released by the user, is unreachable. The tooltip SHALL say the same in words.
@@ -26,7 +26,7 @@ A small dot SHALL mark it while some strip, not released by the user, is unreach
 - **THEN** the bulb is filled with the color of "Table" and shows the dot, and the tooltip names "Shelf" as not connected
 
 ### Requirement: Tray panel
-A left click on the tray icon SHALL open a small panel next to the icon, inside the screen's work area. With a single tab it SHALL show the connection status, power, color, brightness and that strip's Night Light checkbox. With several tabs it SHALL list them, each row with its name, status, color and power toggle, expandable to its color and brightness. The panel SHALL have a button that opens the main window, SHALL hide on lost focus, Escape or another click on the icon, and MUST reflect changes made elsewhere while open.
+A left click on the tray icon SHALL open a small panel next to the icon, inside the screen's work area. With a single tab it SHALL show the connection status, power, color, brightness and that strip's Night Light checkbox. With several tabs it SHALL list them as rows (name, status, color, power toggle) that expand to color and brightness. It SHALL have a button that opens the main window, SHALL hide on lost focus, Escape or another click on the icon, and MUST reflect changes made elsewhere.
 
 #### Scenario: Quick dim
 - **WHEN** the user left-clicks the tray icon and moves the brightness slider
