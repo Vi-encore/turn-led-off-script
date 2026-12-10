@@ -4,6 +4,7 @@ import {
   HIDDEN_ARG,
   launchTarget,
   startedHidden,
+  taskCommand,
   taskEnabled,
   taskName,
   taskXml,
@@ -49,11 +50,26 @@ function fakeSchtasks() {
   return { tasks, run, writeTaskFile }
 }
 
-function setup(app = fakeApp()) {
+const INSTALLED = 'C:\\Users\\User\\AppData\\Local\\Programs\\LED Strip\\LED Strip.exe'
+const DEV_ELECTRON = 'C:\\e\\electron.exe'
+
+function setup(app = fakeApp(), options: { execPath?: string; existing?: string[] } = {}) {
   const s = fakeSchtasks()
-  const autostart = new Autostart({ app, execPath: 'C:\\e\\electron.exe', user: USER, schtasks: s.run, writeTaskFile: s.writeTaskFile, log: () => {} })
+  const existing = new Set(options.existing ?? [])
+  const autostart = new Autostart({
+    app,
+    execPath: options.execPath ?? (app.isPackaged ? INSTALLED : DEV_ELECTRON),
+    user: USER,
+    schtasks: s.run,
+    writeTaskFile: s.writeTaskFile,
+    fileExists: (path) => existing.has(path),
+    log: () => {},
+  })
   return { autostart, ...s, app }
 }
+
+const TASK = 'LED Strip autostart (User)'
+const created = (run: RunSchtasks) => vi.mocked(run).mock.calls.filter(([args]) => args[0] === '/Create').length
 
 describe('launchTarget', () => {
   it('packaged: the exe with --hidden', () => {
@@ -122,7 +138,10 @@ describe('Autostart', () => {
 
   it('reports a failed create', async () => {
     const { autostart, run } = setup()
-    vi.mocked(run).mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'ERROR: Access is denied.' })
+    const original = vi.mocked(run).getMockImplementation()!
+    vi.mocked(run).mockImplementation(async (args) =>
+      args[0] === '/Create' ? { code: 1, stdout: '', stderr: 'ERROR: Access is denied.' } : original(args),
+    )
     await expect(autostart.set(true)).rejects.toThrow('Access is denied')
   })
 
@@ -140,6 +159,76 @@ describe('Autostart', () => {
     await autostart.migrateFromRunKey()
     expect(app.setLoginItemSettings).not.toHaveBeenCalled()
     expect(tasks.size).toBe(0)
+  })
+})
+
+describe('taskCommand', () => {
+  it('reads the program, unescaped and without quotes', () => {
+    expect(taskCommand(taskXml(USER, { path: 'C:\\A & B\\LED Strip.exe', args: [] }))).toBe('C:\\A & B\\LED Strip.exe')
+    expect(taskCommand('<Exec><Command>"C:\\x y\\a.exe"</Command></Exec>')).toBe('C:\\x y\\a.exe')
+    expect(taskCommand('<Task></Task>')).toBeNull()
+  })
+
+  it('a task created disabled reads as disabled', () => {
+    expect(taskEnabled(taskXml(USER, { path: 'a.exe', args: [] }, false))).toBe(false)
+  })
+})
+
+describe('installed and development copies', () => {
+  /** A task as the development version leaves it, optionally disabled. */
+  async function devTask(tasks: Map<string, string>, enabled = true) {
+    tasks.set(TASK, taskXml(USER, { path: DEV_ELECTRON, args: ['D:\\my repo\\app', HIDDEN_ARG] }, enabled))
+  }
+
+  it('the installed app points a task from the checkout at itself', async () => {
+    const { autostart, tasks } = setup(fakeApp(true))
+    await devTask(tasks)
+    await autostart.adopt()
+    expect(taskCommand(tasks.get(TASK)!)).toBe(INSTALLED)
+    expect(tasks.get(TASK)).toContain(`<Arguments>${HIDDEN_ARG}</Arguments>`)
+    expect(await autostart.refresh()).toBe(true)
+  })
+
+  it('a disabled task stays disabled', async () => {
+    const { autostart, tasks } = setup(fakeApp(true))
+    await devTask(tasks, false)
+    await autostart.adopt()
+    expect(taskCommand(tasks.get(TASK)!)).toBe(INSTALLED)
+    expect(await autostart.refresh()).toBe(false)
+  })
+
+  it('leaves a task that already starts this exe, compared without case', async () => {
+    const { autostart, tasks, run } = setup(fakeApp(true))
+    tasks.set(TASK, taskXml(USER, { path: INSTALLED.toLowerCase(), args: [HIDDEN_ARG] }))
+    await autostart.adopt()
+    expect(created(run)).toBe(0)
+  })
+
+  it('creates nothing when there is no task', async () => {
+    const { autostart, tasks } = setup(fakeApp(true))
+    await autostart.adopt()
+    expect(tasks.size).toBe(0)
+  })
+
+  it('the development version never adopts', async () => {
+    const { autostart, tasks, run } = setup(fakeApp(false))
+    tasks.set(TASK, taskXml(USER, { path: INSTALLED, args: [HIDDEN_ARG] }))
+    await autostart.adopt()
+    expect(created(run)).toBe(0)
+  })
+
+  it('the development switch keeps a task that starts the installed app', async () => {
+    const { autostart, tasks } = setup(fakeApp(false), { existing: [INSTALLED] })
+    tasks.set(TASK, taskXml(USER, { path: INSTALLED, args: [HIDDEN_ARG] }, false))
+    expect(await autostart.set(true)).toBe(true)
+    expect(taskCommand(tasks.get(TASK)!)).toBe(INSTALLED)
+  })
+
+  it('the development switch takes the task when the installed app is gone', async () => {
+    const { autostart, tasks } = setup(fakeApp(false))
+    tasks.set(TASK, taskXml(USER, { path: INSTALLED, args: [HIDDEN_ARG] }, false))
+    expect(await autostart.set(true)).toBe(true)
+    expect(taskCommand(tasks.get(TASK)!)).toBe(DEV_ELECTRON)
   })
 })
 

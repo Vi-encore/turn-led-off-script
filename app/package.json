@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Desktop app for the ELK-BLEDOM LED strip",
+  "author": "Vi-encore",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -10,12 +11,10 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "test:watch": "vitest"
-  },
-  "dependencies": {
-    "react": "^19.3.1",
-    "react-colorful": "^5.9.0",
-    "react-dom": "^19.3.1"
+    "test:watch": "vitest",
+    "icon": "node scripts/make-icon.mjs",
+    "build:service": "node scripts/build-service.mjs",
+    "dist": "npm run build:service && electron-vite build && electron-builder --win nsis"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
@@ -25,8 +24,12 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "jsdom": "^31.1.0",
+    "react": "^19.3.1",
+    "react-colorful": "^5.9.0",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"

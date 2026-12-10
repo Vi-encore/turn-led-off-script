@@ -77,7 +77,18 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 
 A desktop app for the strips: a window with connection status, power, color, brightness and Night Light sync, a "My strips" section to add strips and make groups, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
-### Prerequisites
+### Install
+
+1. Get `LED Strip Setup <version>.exe` (build it with `npm run dist`, see below).
+2. Run it. The installer is not signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+3. It installs for your Windows user only, without administrator rights, into `%LOCALAPPDATA%\Programs\LED Strip`, and adds "LED Strip" to the Start menu. Python, Node.js and this repo are not needed on that PC.
+
+- **Coming from the development version:** quit it from the tray first. The installed app uses the same settings, so your strips and groups are there. Start it once from the Start menu: if "start with Windows" was on, the startup task now starts the installed app.
+- **Updating:** run a newer installer over the installed one. Settings and the startup task stay.
+- **Uninstalling:** Settings → Apps → Installed apps → LED Strip → Uninstall. This closes the app and removes the startup task. Settings (`%APPDATA%\led-strip-app`), remembered colors and logs (`%LOCALAPPDATA%\LedStrip`) stay, so a reinstall continues where you left off; delete those folders by hand to remove everything.
+- **Only one copy runs at a time.** Starting the installed app while the development version runs (or the other way round) shows the running one's window.
+
+### Prerequisites (development)
 
 - Node.js 22+ and npm
 - The repo `.venv` with the service installed (see [LED Service](#-led-service-new-branch-feat-electron-app) above)
@@ -96,8 +107,10 @@ npm run dev
 | `npm test` | Runs all app tests (includes one test that starts the real Python service with a fake address) |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` / `npm start` | Builds into `app/out` / runs the built app |
+| `npm run dist` | Builds the installer `app/dist/LED Strip Setup <version>.exe` (the service into `dist/led-service` with PyInstaller, the app, then electron-builder); needs `pip install -r requirements-dev.txt` in `.venv` |
+| `npm run icon` | Redraws `app/resources/icon.ico` from the tray bulb (committed; only after changing the drawing) |
 
-The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use another interpreter, set `LED_SERVICE_PYTHON` to its full path.
+In development the app runs `.venv\Scripts\python.exe -m service` from the repo root. To use another interpreter, set `LED_SERVICE_PYTHON` to its full path. The installed app runs its bundled `led-service.exe` instead.
 
 | What | Where |
 | --- | --- |
@@ -125,7 +138,8 @@ The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use an
 
 **Start with Windows.** Off by default; turn it on with the switch in the window or in the tray menu. The app then starts right at sign-in, straight into the tray, without a window.
 - It is started by a **Task Scheduler** task (`LED Strip autostart (<user>)`), not by Windows' list of startup apps: that list is started about 40 s after sign-in on purpose. Because of this, **the app is not shown in Settings → Apps → Startup**. Turn it off with the app's switch, or disable the task in Task Scheduler.
-- In this development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code. A packaged app (later) will not need this.
+- The installed app's task runs `LED Strip.exe --hidden`. When the app is installed, the development version keeps the task pointed at it.
+- Without an installed app, in a development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code.
 - After a reboot, finding the strip can take up to a minute while Bluetooth reconnects your other devices.
 
 ## 🔧 Diagnostics
@@ -142,5 +156,5 @@ Run them as `.venv\Scripts\python scripts\<name>.py`.
 
 ## 🔮 Next
 
-- A packaged `.exe` with an installer.
 - Screen-color sync for video and games; theme and accent color.
+- After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
@@ -6,22 +7,36 @@ import { Channels, type Language } from '@shared/api'
 import { Autostart, startedHidden } from './autostart'
 import { changeStrips, registerIpc } from './ipc'
 import { resolveLanguage } from './language'
+import { APP_USER_MODEL_ID, hasUserDataDir, pinnedUserData } from './identity'
 import { createFileLog } from './logger'
-import { resolvePython, spawnService } from './serviceProcess'
+import { resolveService, spawnService } from './serviceProcess'
 import { readEnvAddress, SettingsStore } from './settings'
 import { computeTabs, toServiceConfig, type StripsSettings } from '@shared/strips'
 import { Supervisor } from './supervisor'
 import { POPUP_SIZE, TrayController } from './tray'
 import { TRAY_TEXT } from './trayText'
 
+// Before anything reads userData (the single-instance lock, settings): one
+// folder for the development and the installed app. See identity.ts.
+const pinned = pinnedUserData(app.getPath('appData'), process.argv)
+if (pinned) app.setPath('userData', pinned)
+app.setAppUserModelId(APP_USER_MODEL_ID)
+
 // Same folder the service logs to, so both logs sit side by side.
 const logDir = join(process.env.LOCALAPPDATA ?? app.getPath('userData'), 'LedStrip', 'logs')
 const log = createFileLog(logDir, { echo: !app.isPackaged })
 
+// Start-up timing, to see where time goes when Windows starts the app at
+// sign-in: before this line (loading the exe), or waiting for Electron.
+// performance.timeOrigin is when this process's JavaScript runtime started.
+const since = () => `${((Date.now() - performance.timeOrigin) / 1000).toFixed(1)} s after the runtime started`
+log(`main script running, ${since()} (runtime started ${new Date(performance.timeOrigin).toISOString()})`)
+
 // In development app.getAppPath() is the app/ folder; the Python package
-// `service` and its .venv live one level up, in the repo root.
+// `service` and its .venv live one level up, in the repo root. The installed
+// app has no repo: it runs the led-service.exe bundled in its resources.
 const repoRoot = resolve(app.getAppPath(), '..')
-const python = resolvePython(repoRoot)
+const service = resolveService({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot })
 
 let mainWindow: BrowserWindow | null = null
 let settings: SettingsStore
@@ -107,6 +122,9 @@ function createWindow(show: boolean): void {
     show: false,
     autoHideMenuBar: true,
     title: 'LED Strip',
+    // The installed app's windows take the icon from its exe; the
+    // development version runs electron.exe, so it is set here.
+    ...(app.isPackaged ? {} : { icon: join(app.getAppPath(), 'resources', 'icon.ico') }),
     webPreferences,
   })
   if (show) mainWindow.once('ready-to-show', () => mainWindow?.show())
@@ -165,7 +183,9 @@ function createPopup(): BrowserWindow {
 }
 
 function startService(): void {
-  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log, () => readEnvAddress(join(repoRoot, '.env')))
+  // The repo's .env only exists for the development version.
+  const envAddress = app.isPackaged ? () => null : () => readEnvAddress(join(repoRoot, '.env'))
+  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log, envAddress)
   settings.load()
   autostart = new Autostart({
     app,
@@ -183,16 +203,12 @@ function startService(): void {
       await writeFile(file, '\ufeff' + xml, 'utf16le')
       return file
     },
+    fileExists: existsSync,
     log,
   })
-  void autostart
-    .migrateFromRunKey()
-    .then(() => autostart.refresh())
-    .then(() => tray?.refresh())
-    .catch((e) => log(`autostart: ${(e as Error).message}`))
   supervisor = new Supervisor({
     // Called on every (re)start, so a restart picks up the latest settings.
-    spawn: () => spawnService({ repoRoot, python }),
+    spawn: () => spawnService(service),
     // Read on every ready, so a restarted service gets the latest strips.
     config: () => toServiceConfig(settings.current),
     onStatus: (status) => {
@@ -220,9 +236,19 @@ function startService(): void {
     },
     onStripsChanged,
   })
-  log(`starting service: ${python} (settings ${JSON.stringify(settings.current)})`)
-  log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
+  log(`starting service: ${service.command} (settings ${JSON.stringify(settings.current)})`)
   supervisor.start()
+}
+
+/** The parts of the start that need Electron to be ready. */
+function checkAutostart(): void {
+  void autostart
+    .migrateFromRunKey()
+    // An isolated test run (own --user-data-dir) must not touch the real task.
+    .then(() => (hasUserDataDir(process.argv) ? undefined : autostart.adopt()))
+    .then(() => autostart.refresh())
+    .then(() => tray?.refresh())
+    .catch((e) => log(`autostart: ${(e as Error).message}`))
 }
 
 function onStripsChanged(strips: StripsSettings): void {
@@ -280,8 +306,15 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => showMainWindow())
 
+  // The service does not need Electron, only Node: start it now, so Python
+  // starts while Electron gets ready. At sign-in, when Windows starts many
+  // programs at once, that saves seconds before the strip comes on.
+  startService()
+
   void app.whenReady().then(() => {
-    startService()
+    log(`Electron ready, ${since()}`)
+    log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
+    checkAutostart()
     createTray()
     const hidden = startedHidden(process.argv)
     if (hidden) log('started by Windows at sign-in: staying in the tray')

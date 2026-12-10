@@ -78,15 +78,20 @@ The supervisor keeps the service alive for the whole life of the app.
 - **Configure before anything else.** A new service process knows no strips. Right after every `ready` the supervisor sends `configure` with the strips and groups from the settings (`config()` is read each time, so a restart gets the latest list), and its answer is the first full state. The status turns `ready` at once, but every other request is chained after the `configure` in flight (`configuring`), so a command can never reach the service before it knows the strip.
 - **Reconfigure on change.** When the user changes the strips or groups, `reconfigure()` sends `configure` again; the service applies only the difference (a new strip connects, a removed one disconnects, the others keep their connection).
 
-### 3.4 Starting Python: `serviceProcess`
+### 3.4 Starting the service: `serviceProcess`
 
 File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
 
+`resolveService` decides what to start; `spawnService` starts it.
+
+- **Installed app: the bundled `led-service.exe`**, in `resources\led-service\` next to `app.asar`. It contains its own Python, so the PC needs none (see section 10). It starts from its own folder and takes no `-m service`.
+- **Development: `python -m service`** with the repo's `.venv` (or `LED_SERVICE_PYTHON`), so a change in the Python code takes effect on the next start without building anything.
 - **`python.exe`, not `pythonw.exe`.** pythonw has no stdin/stdout, and the service would run in standalone mode, deaf to us.
 - **`cwd` is the repo root**, because `python -m service` finds the package relative to the working directory.
 - **`windowsHide: true`** stops a console window from flashing up.
 - **No strip arguments.** The strips arrive with `configure`; the command line only has test flags (`--data-dir`, `--no-power-events`).
-- **A missing interpreter becomes a readable error** ("Python not found at …"), shown in the window instead of a cryptic `spawn ENOENT`.
+- **A missing program becomes a readable error** ("Python not found at …", or "Service not found at …" in the installed app), shown as the restart reason in the window instead of a cryptic `spawn ENOENT`.
+- **UTF-8 on stderr.** The service logs in Ukrainian, and the app shows its last stderr lines when it crashes. `PYTHONIOENCODING=utf-8` covers `python -m service`; the packaged exe ignores `PYTHON*` variables, so the service also switches stderr to UTF-8 itself.
 
 ---
 
@@ -96,11 +101,11 @@ File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
 
 File: [src/main/settings.ts](../../app/src/main/settings.ts).
 
-The app owns the list of strips (address, name, group, the Night Light and "turn off with the PC" checkboxes, the connect switch), the groups (name, joined or split, their checkboxes), the window language and whether the tray hint was shown. They live in `settings.json` in Electron's `userData` folder. The strips and groups go to the service with `configure` ([`toServiceConfig`](../../app/src/shared/strips.ts)); names and the language are only the app's business.
+The app owns the list of strips (address, name, group, the Night Light and "turn off with the PC" checkboxes, the connect switch), the groups (name, joined or split, their checkboxes), the window language and whether the tray hint was shown. They live in `settings.json` in Electron's `userData` folder, pinned to `%APPDATA%\led-strip-app` for the development and the installed app alike (see section 8). The strips and groups go to the service with `configure` ([`toServiceConfig`](../../app/src/shared/strips.ts)); names and the language are only the app's business.
 
 - **One place for every change.** [src/shared/strips.ts](../../app/src/shared/strips.ts) has `applyStripsOp`, a pure function from (settings, operation) to new settings: add, rename, remove or move a strip, create, rename, split or delete a group, set checkboxes and connect switches. It never changes its input, and it holds the rules: a strip leaving a group takes the group's checkboxes with it, so its behavior does not change on its own. The window and the tray both go through it (`changeStrips` in [ipc.ts](../../app/src/main/ipc.ts)): apply, save, `reconfigure`, broadcast `led:strips`.
 - **Saved even while the service is down.** A change is saved first; a service that is restarting gets it with the next `configure`.
-- **Migration from the first version.** The first version kept one `address` and one `nightLightSync`. On load, such a file is copied once to `settings.v1.json` and becomes one strip without a name, with Night Light as the old sync switch said. `address: null` meant "the service takes `MAC_ADDRESS` from `.env`", so the migration reads `.env` for that case (`readEnvAddress`).
+- **Migration from the first version.** The first version kept one `address` and one `nightLightSync`. On load, such a file is copied once to `settings.v1.json` and becomes one strip without a name, with Night Light as the old sync switch said. `address: null` meant "the service takes `MAC_ADDRESS` from `.env`", so the migration reads `.env` for that case (`readEnvAddress`; development only, the installed app has no repo).
 - **Validation on load.** Broken entries are dropped one by one: a strip with a bad address, a duplicate, a group reference to a group that does not exist (the strip stays, without a group).
 - **Atomic write:** write a temp file, then rename it over the real one. A rename either happens completely or not at all, so a crash mid-save cannot leave half a file.
 - **A broken or edited-by-hand file** is not fatal. Invalid fields fall back to defaults one by one.
@@ -228,7 +233,12 @@ The panel is a second, frameless `BrowserWindow` that loads the same `index.html
 - **Task Scheduler is the source of truth**, not settings.json: the user can disable or delete the task there. `schtasks /Query /XML` reads it back; a disabled task has `<Enabled>false</Enabled>` in `<Settings>` (`taskEnabled`). Reading starts a process, so the value is cached for the tray menu and re-read whenever the window gets focus.
 - **Not visible in Settings → Apps → Startup.** That page shows the Run list and the Startup folder, not tasks. The hint under the switch in the window says so.
 - **Migration.** If the app finds its old Run-list entry at start (`migrateFromRunKey`), it removes it and creates the task instead, so it never starts twice.
-- **In a development checkout** the task runs `electron.exe <app folder> --hidden`, which runs `package.json`'s `main`, the last `npm run build`. A packaged app will register its own exe instead; `launchTarget` already handles both.
+- **In a development checkout** the task runs `electron.exe <app folder> --hidden`, which runs `package.json`'s `main`, the last `npm run build`. The installed app registers its own exe (`launchTarget` handles both).
+- **Installed app and development checkout on one PC.** There is one task per user, and it should start the installed app:
+  - at start, the installed app calls `adopt()`: a task whose `<Command>` (`taskCommand`) is another program is re-created for this exe, enabled or disabled as it was;
+  - the development version never adopts. When its switch is turned on while the task starts an installed `LED Strip.exe` that exists, it only re-enables that task (`wantedTarget`);
+  - an isolated test run (its own `--user-data-dir`) skips `adopt()`, so it never touches the real task;
+  - uninstalling deletes the task (see section 10).
 - **What it does not fix:** after a reboot Windows has forgotten the strip, so the service must find it with a scan while the Bluetooth adapter is still reconnecting the keyboard, mouse and headphones. That took about 45 s in testing.
 
 ---
@@ -237,6 +247,8 @@ The panel is a second, frameless `BrowserWindow` that loads the same `index.html
 
 File: [src/main/index.ts](../../app/src/main/index.ts).
 
+- **One identity** ([identity.ts](../../app/src/main/identity.ts)). Electron names the `userData` folder, which also holds the single-instance lock, after the app: `led-strip-app` in development (package.json `name`), but "LED Strip" in the installed app (electron-builder's `productName`). So the very first lines of `index.ts` pin it to `%APPDATA%\led-strip-app`. Both versions then share settings and the lock, and never run together. An explicit `--user-data-dir` (isolated test runs) wins. `setAppUserModelId` uses the installer's `appId`, so the taskbar shows the name and icon of the Start menu shortcut.
+- **The service starts before Electron is ready.** Right after the single-instance check, `startService()` spawns the service; only the tray, the window and the autostart check wait for `app.whenReady()`. Spawning needs Node, not Electron, so Python starts while Chromium is still loading. At sign-in, when Windows starts many programs at once, measured times were ~9.5 s from process creation to the JavaScript runtime, ~7.5 s more to our first line, then ~2.5 s to `whenReady`. The log records the last two (`main script running`, `Electron ready`, in seconds after the runtime started).
 - **Single instance.** `app.requestSingleInstanceLock()` makes a second launch exit and show the first app's window (even if it was hidden in the tray). Two apps would mean two services fighting over the strip's single Bluetooth connection.
 - **Quit** (from the tray menu, see section 7). `before-quit` cannot wait for async work, so the handler cancels the quit, awaits `supervisor.stop()`, and then calls `app.exit()`, removing the tray icon first. No service process is left behind.
 - **Windows shutdown** comes in two steps, and the app handles both:
@@ -261,7 +273,36 @@ Run `npm test` in `app/`.
 | Language choice | `language.test.ts` | Plain unit tests over system-language lists |
 | Tray icon, menu, panel position, autostart | `trayIcon.test.ts`, `trayMenu.test.ts`, `popupPosition.test.ts`, `autostart.test.ts` | Pure functions; the PNG test decodes the result with `zlib`; autostart uses a fake `app` and an in-memory fake `schtasks` |
 | IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
-| Real service | `serviceProcess.test.ts` | Starts `.venv` Python and configures a fake strip with its connection switched off, so no Bluetooth is touched; skipped without `.venv` |
+| Service program, identity | `serviceProcess.test.ts`, `identity.test.ts` | Packaged and development commands, the pinned folder and `--user-data-dir` |
+| Real service | `serviceProcess.test.ts` | Starts `.venv` Python, and the built `dist/led-service/led-service.exe` if it exists, and configures a fake strip with its connection switched off, so no Bluetooth is touched; each is skipped when missing |
+| App icon | `appIcon.test.ts` | Reads the `.ico` directory, decodes every PNG, and checks the committed `resources/icon.ico` matches the drawing |
 | UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |
 
 Things tests cannot cover are checked by hand on the real strip: live dragging, PC shutdown, a crash in Task Manager. They are listed in the change's `tasks.md`, group 8.
+
+---
+
+## 10. Packaging: the installer
+
+Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_service.py](../../packaging/build_service.py), [resources/installer.nsh](../../app/resources/installer.nsh), [appIcon.ts](../../app/src/main/appIcon.ts).
+
+`npm run dist` in `app/` runs three steps:
+
+1. **The service into an exe** (`npm run build:service`). PyInstaller copies the Python code, the interpreter and the libraries into `dist/led-service/` at the repo root (~23 MB):
+   - **one folder, not one file.** A one-file exe unpacks itself into a temp folder on every start. The folder version is ready in about 0.25 s, which matters right at sign-in;
+   - **a console program**, because the app talks to it over stdin/stdout. The app starts it hidden;
+   - bleak picks its Windows backend at run time and the `winrt` packages load their parts dynamically, so PyInstaller's import scan would miss them. They are collected explicitly. The options are in a Python script rather than a `.spec` file, because the repo's `.gitignore` ignores `*.spec`.
+2. **The app** (`electron-vite build`), as in development.
+3. **The installer** (`electron-builder`) into `app/dist/LED Strip Setup <version>.exe` (~122 MB; installed ~335 MB, mostly Chromium inside Electron, which no Electron app can drop):
+   - `electronLanguages` keeps only Chromium's `uk` and `en-US` translations (its built-in menus and dialogs) instead of 55 languages, ~47 MB less. The app's own texts are separate;
+   - `compression: maximum` makes the installer smaller at the cost of a slower build;
+   - `app.asar` holds only `out/` and `package.json`. React is bundled into the renderer by Vite, so the app has no runtime `dependencies`;
+   - `extraResources` puts `led-service/` next to `app.asar`, not inside it: Windows cannot start an exe from inside an archive;
+   - NSIS, per user (`perMachine: false`): no administrator prompt, installed into `%LOCALAPPDATA%\Programs\LED Strip`, a Start menu shortcut, an entry in Settings → Apps;
+   - `buildResources` is `resources/`, because electron-builder's default `build/` is ignored by git.
+
+**Uninstalling** ([installer.nsh](../../app/resources/installer.nsh)). electron-builder closes `LED Strip.exe` first; the `customUnInstall` macro then stops `led-service.exe` (its files must not be in use) and deletes the startup task. A newer installer also runs the old uninstaller, with `${isUpdated}` set: then the task stays, because the exe path does not change. Settings, remembered colors and logs stay after uninstalling, so a reinstall picks them up.
+
+**The icon** is the tray bulb from `drawIcon`, lit warm with a dark outline, at 16–256 px, written as PNG images into one `.ico` (`encodeIco`). `npm run icon` regenerates `resources/icon.ico`, which is committed; a test fails if it no longer matches the drawing. The development window sets it explicitly; the installed app's windows take it from the exe.
+
+**Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing, auto-update and GitHub Releases are later work.

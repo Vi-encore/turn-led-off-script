@@ -133,6 +133,12 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def main(argv=None) -> None:
+    # Log lines on stderr are in Ukrainian; the app shows the last ones when
+    # the service crashes. `python -m service` gets UTF-8 from the app's
+    # PYTHONIOENCODING, but the packaged led-service.exe ignores PYTHON*
+    # variables and would use the ANSI code page, so set it here.
+    if sys.stderr is not None and hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args(argv)
     setup_logging(args.log_dir)
     try:

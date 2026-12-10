@@ -1,0 +1,52 @@
+# Windows installer: `npm run dist` (builds the service, the app, then this).
+# See docs/app/walkthrough.md, "Packaging".
+appId: com.vi-encore.led-strip # also the AppUserModelId, src/main/identity.ts
+# The name users see. Electron would also name the settings folder after it;
+# src/main/identity.ts pins that folder to %APPDATA%\led-strip-app instead.
+productName: LED Strip
+
+directories:
+  output: dist
+  buildResources: resources # not the default build/, which git ignores
+
+# The app: the electron-vite build and package.json. Sources, tests and
+# scripts stay out.
+files:
+  - out/**
+  - package.json
+
+# The Python service, built by packaging/build_service.py into ../dist. Outside
+# app.asar, because Windows cannot start an exe from inside an archive.
+extraResources:
+  - from: ../dist/led-service
+    to: led-service
+
+# Chromium's own translations (its built-in menus and dialogs), 55 languages
+# by default, ~49 MB. The app's texts are ours (src/renderer/src/i18n), so
+# only the app's two languages are kept.
+electronLanguages:
+  - uk
+  - en-US
+
+# Smaller installer, slower build.
+compression: maximum
+
+win:
+  target: nsis
+  icon: resources/icon.ico
+
+nsis:
+  # Assisted installer for the current user only: no administrator prompt,
+  # installs into %LOCALAPPDATA%\Programs\LED Strip.
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: LED Strip
+  artifactName: LED Strip Setup ${version}.${ext}
+  include: resources/installer.nsh
+  # Settings in %APPDATA%\led-strip-app stay after uninstalling.
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

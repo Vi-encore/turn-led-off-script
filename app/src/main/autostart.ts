@@ -1,5 +1,10 @@
+import { basename } from 'node:path'
+
 /** Passed by the startup task: start in the tray, no window. */
 export const HIDDEN_ARG = '--hidden'
+
+/** The installed app's exe (electron-builder names it after productName). */
+export const INSTALLED_EXE_NAME = 'LED Strip.exe'
 
 /** The part of Electron's `app` this module needs; tests pass a fake. */
 export interface LoginItemApp {
@@ -20,6 +25,8 @@ export interface AutostartDeps {
   schtasks: RunSchtasks
   /** Writes the task definition where schtasks can read it; returns its path. */
   writeTaskFile(xml: string): Promise<string>
+  /** Whether a file exists; tests pass a fake. */
+  fileExists(path: string): boolean
   log(message: string): void
 }
 
@@ -59,7 +66,7 @@ const quoteArg = (a: string) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"`
  * - Battery settings off: a laptop on battery must still get the app.
  * - No time limit: the default would stop the app after 3 days.
  */
-export function taskXml(user: string, target: { path: string; args: string[] }): string {
+export function taskXml(user: string, target: { path: string; args: string[] }, enabled = true): string {
   const u = xmlEscape(user)
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -85,7 +92,7 @@ export function taskXml(user: string, target: { path: string; args: string[] }):
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>5</Priority>
-    <Enabled>true</Enabled>
+    <Enabled>${enabled}</Enabled>
   </Settings>
   <Actions Context="Author">
     <Exec>
@@ -107,6 +114,17 @@ export function taskEnabled(exportedXml: string): boolean {
   return !/<Enabled>\s*false\s*<\/Enabled>/.test(settings.replace(/<IdleSettings>[\s\S]*?<\/IdleSettings>/, ''))
 }
 
+const xmlUnescape = (s: string) =>
+  s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/** The program a task exported by `schtasks /Query /XML` starts, or null. */
+export function taskCommand(exportedXml: string): string | null {
+  const m = /<Command>([\s\S]*?)<\/Command>/.exec(exportedXml)
+  return m ? xmlUnescape(m[1]).trim().replace(/^"(.*)"$/, '$1') : null
+}
+
+const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
 /**
  * Start with Windows, through Task Scheduler.
  *
@@ -125,19 +143,45 @@ export class Autostart {
   }
 
   async refresh(): Promise<boolean> {
-    const { code, stdout } = await this.deps.schtasks(['/Query', '/TN', taskName(this.deps.user), '/XML'])
-    this._enabled = code === 0 && taskEnabled(stdout)
+    const task = await this.query()
+    this._enabled = task !== null && taskEnabled(task)
     return this._enabled
+  }
+
+  /** The task's exported XML, or null when there is none. */
+  private async query(): Promise<string | null> {
+    const { code, stdout } = await this.deps.schtasks(['/Query', '/TN', taskName(this.deps.user), '/XML'])
+    return code === 0 ? stdout : null
+  }
+
+  private async create(target: { path: string; args: string[] }, enabled = true): Promise<void> {
+    const file = await this.deps.writeTaskFile(taskXml(this.deps.user, target, enabled))
+    const r = await this.deps.schtasks(['/Create', '/TN', taskName(this.deps.user), '/XML', file, '/F'])
+    if (r.code !== 0) throw new Error(`could not create the startup task: ${(r.stderr || r.stdout).trim()}`)
+  }
+
+  /**
+   * What the task should start. Normally this copy of the app. But when the
+   * development version turns autostart on while the task already starts an
+   * installed copy that still exists, the installed copy stays: the
+   * development version never takes the task over.
+   */
+  private async wantedTarget(): Promise<{ path: string; args: string[] }> {
+    const own = launchTarget(this.deps.app, this.deps.execPath)
+    if (this.deps.app.isPackaged) return own
+    const task = await this.query()
+    const command = task && taskCommand(task)
+    if (command && samePath(basename(command), INSTALLED_EXE_NAME) && this.deps.fileExists(command)) {
+      return { path: command, args: [HIDDEN_ARG] }
+    }
+    return own
   }
 
   /** Returns what Task Scheduler reports after the change. */
   async set(enabled: boolean): Promise<boolean> {
     const name = taskName(this.deps.user)
     if (enabled) {
-      const xml = taskXml(this.deps.user, launchTarget(this.deps.app, this.deps.execPath))
-      const file = await this.deps.writeTaskFile(xml)
-      const r = await this.deps.schtasks(['/Create', '/TN', name, '/XML', file, '/F'])
-      if (r.code !== 0) throw new Error(`could not create the startup task: ${(r.stderr || r.stdout).trim()}`)
+      await this.create(await this.wantedTarget())
     } else {
       const r = await this.deps.schtasks(['/Delete', '/TN', name, '/F'])
       // Already gone is fine; anything else is a real error.
@@ -159,6 +203,22 @@ export class Autostart {
     this.deps.log('moving autostart from the Run registry list to Task Scheduler')
     this.deps.app.setLoginItemSettings({ openAtLogin: false, ...target })
     await this.set(true)
+  }
+
+  /**
+   * Installed app only: a task left by another copy of the app (the
+   * development checkout, or an installation in another folder) is pointed
+   * at this exe, so Windows starts the installed app at sign-in. A disabled
+   * task stays disabled: that is the user's choice in Task Scheduler.
+   */
+  async adopt(): Promise<void> {
+    if (!this.deps.app.isPackaged) return
+    const task = await this.query()
+    const command = task && taskCommand(task)
+    if (!task || !command || samePath(command, this.deps.execPath)) return
+    const enabled = taskEnabled(task)
+    this.deps.log(`startup task started ${command}; pointing it at ${this.deps.execPath}`)
+    await this.create(launchTarget(this.deps.app, this.deps.execPath), enabled)
   }
 }
 
