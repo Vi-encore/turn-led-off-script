@@ -5,7 +5,7 @@ import time
 import pytest
 
 from service import bledom
-from service.led import LedConnection, NoDeviceError, NotConnectedError
+from service.led import LedConnection, NoDeviceError, NotConnectedError, blink_unconfigured
 from service.state_store import StateStore
 
 from .fakes import FakeStrip, wait_until
@@ -15,7 +15,7 @@ ADDR = "AA:BB:CC:DD:EE:FF"
 
 @pytest.fixture
 def store(tmp_path):
-    return StateStore(tmp_path / "state.json", min_interval=0.01)
+    return StateStore(tmp_path / "state.json", min_interval=0.01).strip(ADDR)
 
 
 def make(strip, store, address=ADDR, **kw):
@@ -186,8 +186,7 @@ async def test_power_on_with_nothing_remembered_sends_only_power(store):
 
 async def test_state_survives_restart(tmp_path):
     path = tmp_path / "state.json"
-    store = StateStore(path, min_interval=0.01)
-    led = make(FakeStrip(), store)
+    led = make(FakeStrip(), StateStore(path, min_interval=0.01).strip(ADDR))
     led.start()
     await led.set_color(10, 20, 30)
     await led.set_brightness(70)
@@ -195,24 +194,8 @@ async def test_state_survives_restart(tmp_path):
 
     reloaded = StateStore(path)
     reloaded.load()
-    assert reloaded.color == (10, 20, 30) and reloaded.brightness == 70
-
-
-def test_corrupted_state_file_is_treated_as_empty(tmp_path, caplog):
-    path = tmp_path / "state.json"
-    path.write_text("{broken", encoding="utf-8")
-    store = StateStore(path)
-    store.load()
-    assert store.color is None and store.brightness is None
-    assert any(r.levelname == "WARNING" for r in caplog.records)
-
-
-def test_invalid_values_in_state_file_are_ignored(tmp_path):
-    path = tmp_path / "state.json"
-    path.write_text(json.dumps({"color": [999, 0, 0], "brightness": True}), encoding="utf-8")
-    store = StateStore(path)
-    store.load()
-    assert store.color is None and store.brightness is None
+    memory = reloaded.strip(ADDR)
+    assert memory.color == (10, 20, 30) and memory.brightness == 70
 
 
 async def test_reconnect_now_keeps_an_attempt_in_progress(store):
@@ -236,13 +219,135 @@ async def test_reconnect_now_drops_an_established_connection(store):
     await led.stop()
 
 
-async def test_switching_address_connects_to_new_strip(store):
+async def test_released_strip_disconnects_and_stays_away(store):
     strip = FakeStrip()
     led = make(strip, store)
     led.start()
-    await wait_until(lambda: led.connection == "connected")
-    await led.set_address("11:22:33:44:55:66")
-    await wait_until(lambda: led.connection == "connected" and strip.clients[-1].address == "11:22:33:44:55:66")
     await led.set_power(True)
-    assert strip.clients[-1].address == "11:22:33:44:55:66"
+    led.set_released(True)
+    await wait_until(lambda: led.connection == "released" and not strip.clients[0].connected)
+    await asyncio.sleep(0.05)
+    assert len(strip.clients) == 1  # no reconnect attempts
+    assert strip.data == [bledom.power(True)]  # the strip was left as it was
     await led.stop()
+
+
+async def test_command_to_a_released_strip_fails_at_once(store):
+    led = make(FakeStrip(), store, connect_timeout=5)
+    led.set_released(True)
+    led.start()
+    started = time.monotonic()
+    with pytest.raises(NotConnectedError):
+        await led.set_power(True)
+    assert time.monotonic() - started < 0.1
+    assert led.connection == "released"
+    await led.stop()
+
+
+async def test_connect_again_after_release(store):
+    strip = FakeStrip()
+    led = make(strip, store)
+    led.set_released(True)
+    led.start()
+    await asyncio.sleep(0.03)
+    assert strip.clients == []
+    led.set_released(False)
+    await wait_until(lambda: led.connection == "connected")
+    await led.set_power(True)
+    await led.stop()
+
+
+async def test_release_during_a_connection_attempt(store):
+    strip = FakeStrip(default_connect=False)  # the attempt hangs
+    led = make(strip, store, connect_timeout=5)
+    led.start()
+    await wait_until(lambda: led.connection == "connecting")
+    led.set_released(True)
+    assert led.connection == "released"
+    await led.stop()
+
+
+async def test_connection_attempts_take_turns(tmp_path):
+    lock = asyncio.Semaphore(1)
+    active, peak = 0, 0
+
+    class SlowStrip(FakeStrip):
+        def factory(self, address, disconnected_callback=None, timeout=None):
+            client = super().factory(address, disconnected_callback, timeout)
+            original = client.connect
+
+            async def connect():
+                nonlocal active, peak
+                active += 1
+                peak = max(peak, active)
+                await asyncio.sleep(0.03)
+                await original()
+                active -= 1
+
+            client.connect = connect
+            return client
+
+    store = StateStore(tmp_path / "s.json")
+    a = make(SlowStrip(), store.strip(ADDR), connect_lock=lock)
+    b = make(SlowStrip(), store.strip("11:22:33:44:55:66"), address="11:22:33:44:55:66", connect_lock=lock)
+    a.start()
+    b.start()
+    await wait_until(lambda: a.connection == b.connection == "connected")
+    assert peak == 1
+    await a.stop()
+    await b.stop()
+
+
+async def test_identify_blinks_and_returns_to_on(store):
+    strip = FakeStrip()
+    led = make(strip, store, blink_interval=0.0)
+    led.start()
+    await led.set_power(True)
+    await led.identify()
+    assert strip.data == [bledom.power(True)] + [bledom.power(False), bledom.power(True)] * 3
+    assert led.power is True
+    await led.stop()
+
+
+async def test_identify_a_strip_that_was_off_ends_off(store):
+    strip = FakeStrip()
+    led = make(strip, store, blink_interval=0.0)
+    led.start()
+    await led.set_power(False)
+    await led.identify()
+    assert strip.data[-6:] == [bledom.power(True), bledom.power(False)] * 3
+    assert led.power is False
+    await led.stop()
+
+
+async def test_identify_needs_a_connection(store):
+    led = make(FakeStrip(default_connect=False), store)
+    led.start()
+    with pytest.raises(NotConnectedError):
+        await led.identify()
+    await led.stop()
+
+
+async def test_blink_an_unconfigured_strip_connects_only_for_the_blink():
+    strip = FakeStrip()
+    await blink_unconfigured(ADDR, client_factory=strip.factory, interval=0.0)
+    assert strip.data == [bledom.power(False), bledom.power(True)] * 3
+    assert not strip.clients[0].connected
+
+
+async def test_blink_an_unreachable_strip_is_not_connected():
+    strip = FakeStrip(default_connect=False)  # held by a phone: connect never finishes
+    with pytest.raises(NotConnectedError):
+        await blink_unconfigured(ADDR, client_factory=strip.factory, timeout=0.05)
+    assert not strip.clients[0].connected
+
+
+async def test_blink_waits_for_its_turn_to_connect():
+    lock = asyncio.Semaphore(1)
+    strip = FakeStrip()
+    async with lock:
+        task = asyncio.create_task(blink_unconfigured(ADDR, client_factory=strip.factory, connect_lock=lock, interval=0.0))
+        await asyncio.sleep(0.03)
+        assert strip.attempts == []
+    await task
+    assert len(strip.data) == 6

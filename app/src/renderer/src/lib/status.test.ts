@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { describeStatus, errorMessage } from './status'
-import { sampleState } from '../testing/fakeLed'
 import { en } from '../i18n/en'
 import { uk } from '../i18n/uk'
 
@@ -10,15 +9,24 @@ describe('describeStatus', () => {
     [{ kind: 'restarting', error: 'exit code 1', retryInMs: 1000 }, null, 'Сервіс перезапускається…', false],
     [{ kind: 'failed', error: 'bad version' }, null, 'Сервіс не працює', false],
     [{ kind: 'stopped' }, null, 'Сервіс зупинено', false],
-    [{ kind: 'ready' }, sampleState({ connection: 'no_device', address: null }), 'Стрічку не вибрано', false],
-    [{ kind: 'ready' }, sampleState({ connection: 'connecting' }), 'Підключаюся…', false],
-    [{ kind: 'ready' }, sampleState({ connection: 'connected' }), 'Підключено', true],
-    [{ kind: 'ready' }, sampleState({ connection: 'disconnected' }), 'Немає зв’язку зі стрічкою', false],
+    [{ kind: 'ready' }, 'none', 'Стрічку не додано', false],
+    [{ kind: 'ready' }, 'connecting', 'Підключаюся…', false],
+    [{ kind: 'ready' }, 'connected', 'Підключено', true],
+    [{ kind: 'ready' }, 'disconnected', 'Немає зв’язку зі стрічкою', false],
+    [{ kind: 'ready' }, 'released', 'Відключено вами', false],
     [{ kind: 'ready' }, null, 'Підключаюся…', false],
   ] as const)('%j + %j → %s', (service, state, text, enabled) => {
     const view = describeStatus(service, state, uk)
     expect(view.text).toBe(text)
     expect(view.controlsEnabled).toBe(enabled)
+  })
+
+  it('a group tab says how many strips are connected', () => {
+    expect(describeStatus({ kind: 'ready' }, 'connected', uk, { connected: 1, total: 2 })).toMatchObject({
+      text: 'Підключено 1 з 2',
+      controlsEnabled: true,
+    })
+    expect(describeStatus({ kind: 'ready' }, 'connected', en, { connected: 2, total: 2 }).text).toBe('Connected')
   })
 
   it('shows the error detail when the service is restarting', () => {

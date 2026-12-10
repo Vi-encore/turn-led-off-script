@@ -3,6 +3,7 @@ import { Channels, type LedApi, type LedError, type ServiceStatus } from '@share
 import type { IpcResult } from '@shared/ipcResult'
 import type { LanguageInfo } from '@shared/api'
 import type { LedState } from '@shared/protocol'
+import type { StripsSettings } from '@shared/strips'
 
 /**
  * The bridge between the window and the main process.
@@ -33,12 +34,14 @@ function subscribe<T>(channel: string, listener: (value: T) => void): () => void
 const led: LedApi = {
   getState: () => invoke(Channels.getState),
   getServiceStatus: () => invoke(Channels.getServiceStatus),
-  setPower: (on) => invoke(Channels.setPower, on),
-  setColor: (r, g, b) => invoke(Channels.setColor, r, g, b),
-  setBrightness: (level) => invoke(Channels.setBrightness, level),
+  setPower: (target, on) => invoke(Channels.setPower, target, on),
+  setColor: (target, r, g, b) => invoke(Channels.setColor, target, r, g, b),
+  setBrightness: (target, level) => invoke(Channels.setBrightness, target, level),
+  identify: (address) => invoke(Channels.identify, address),
   scan: (seconds) => invoke(Channels.scan, seconds),
-  setDevice: (address) => invoke(Channels.setDevice, address),
-  setNightLightSync: (enabled) => invoke(Channels.setNightLightSync, enabled),
+  getStrips: () => invoke(Channels.getStrips),
+  changeStrips: (op) => invoke(Channels.changeStrips, op),
+  onStrips: (listener) => subscribe<StripsSettings>(Channels.strips, listener),
   getLanguage: () => invoke(Channels.getLanguage),
   setLanguage: (setting) => invoke(Channels.setLanguage, setting),
   onLanguage: (listener) => subscribe<LanguageInfo>(Channels.language, listener),

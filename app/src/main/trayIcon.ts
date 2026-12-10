@@ -5,18 +5,33 @@ import type { LedState, Rgb } from '@shared/protocol'
 /**
  * What the tray icon shows. Only these few looks exist, so the icon is
  * redrawn when the look changes, not on every state event.
+ * `dot`: some strip the user did not release is unreachable.
  */
-export type IconLook = { kind: 'on'; color: Rgb } | { kind: 'off' } | { kind: 'offline' }
+export type IconLook = { kind: 'on'; color: Rgb; dot: boolean } | { kind: 'off'; dot: boolean } | { kind: 'offline' }
+
+/** Lit strips that differ in color share one white bulb. */
+export const MIXED_COLOR: Rgb = [255, 255, 255]
 
 export function iconLook(status: ServiceStatus, state: LedState | null): IconLook {
-  if (status.kind !== 'ready' || state?.connection !== 'connected') return { kind: 'offline' }
-  if (state.power && state.color) return { kind: 'on', color: state.color }
-  return { kind: 'off' }
+  if (status.kind !== 'ready' || !state) return { kind: 'offline' }
+  const connected = state.strips.filter((s) => s.connection === 'connected')
+  if (connected.length === 0) return { kind: 'offline' }
+  const dot = state.strips.some((s) => s.connection !== 'connected' && s.connection !== 'released')
+  const colors = connected.filter((s) => s.power === true && s.color).map((s) => s.color as Rgb)
+  if (colors.length === 0) return { kind: 'off', dot }
+  const same = colors.every((c) => sameColor(c, colors[0]))
+  return { kind: 'on', color: same ? colors[0] : MIXED_COLOR, dot }
+}
+
+function sameColor(a: Rgb, b: Rgb): boolean {
+  return a.every((c, i) => c === b[i])
 }
 
 export function sameLook(a: IconLook, b: IconLook): boolean {
   if (a.kind !== b.kind) return false
-  return a.kind !== 'on' || (b.kind === 'on' && a.color.every((c, i) => c === b.color[i]))
+  if (a.kind === 'offline' || b.kind === 'offline') return true
+  if (a.dot !== b.dot) return false
+  return a.kind !== 'on' || (b.kind === 'on' && sameColor(a.color, b.color))
 }
 
 /**
@@ -56,6 +71,10 @@ function glass(x: number, y: number): number {
   return smoothUnion(top, neck, 0.1)
 }
 
+/** The "some strip is unreachable" dot, top right, over the glass edge. */
+const DOT = { x: 0.8, y: 0.2, r: 0.17 }
+const DOT_COLOR: Rgb = [245, 166, 35]
+
 /** The screw base under the glass. */
 function base(x: number, y: number): number {
   return Math.max(Math.abs(x - 0.5) - 0.12, Math.abs(y - 0.915) - 0.06)
@@ -65,14 +84,15 @@ const SAMPLES = 4
 
 /**
  * Draws the icon as RGBA pixels. `ink` is the outline color, chosen by the
- * caller to contrast with the taskbar. When the strip is on, the glass is
+ * caller to contrast with the taskbar. When a strip is on, the glass is
  * filled with its color inside the outline; off: outline only; offline:
- * a faded outline.
+ * a faded outline. An amber dot marks an unreachable strip.
  */
 export function drawIcon(size: number, look: IconLook, ink: Rgb): Uint8Array {
   const px = new Uint8Array(size * size * 4)
   const fill = look.kind === 'on' ? iconColor(look.color) : null
   const opacity = look.kind === 'offline' ? 0.45 : 1
+  const dot = look.kind !== 'offline' && look.dot
   // About 1.25 px at 16 px: thin enough to leave room for the color,
   // thick enough not to vanish in the tray.
   const stroke = Math.max(1.25 / size, 0.07)
@@ -81,22 +101,24 @@ export function drawIcon(size: number, look: IconLook, ink: Rgb): Uint8Array {
     for (let x = 0; x < size; x++) {
       let inkHits = 0
       let fillHits = 0
+      let dotHits = 0
       for (let sy = 0; sy < SAMPLES; sy++) {
         for (let sx = 0; sx < SAMPLES; sx++) {
           const nx = (x + (sx + 0.5) / SAMPLES) / size
           const ny = (y + (sy + 0.5) / SAMPLES) / size
           const g = glass(nx, ny)
-          if (base(nx, ny) <= 0 || (g <= 0 && g > -stroke)) inkHits++
+          if (dot && Math.hypot(nx - DOT.x, ny - DOT.y) <= DOT.r) dotHits++
+          else if (base(nx, ny) <= 0 || (g <= 0 && g > -stroke)) inkHits++
           else if (g <= -stroke && fill) fillHits++
         }
       }
       const total = SAMPLES * SAMPLES
-      const covered = inkHits + fillHits
+      const covered = inkHits + fillHits + dotHits
       if (covered === 0) continue
-      // Mix ink and fill by how many samples hit each.
-      const rgb = fill
-        ? (ink.map((c, i) => Math.round((c * inkHits + fill[i] * fillHits) / covered)) as Rgb)
-        : ink
+      // Mix ink, fill and dot by how many samples hit each.
+      const rgb = ink.map((c, i) =>
+        Math.round((c * inkHits + (fill ? fill[i] : 0) * fillHits + DOT_COLOR[i] * dotHits) / covered),
+      ) as Rgb
       const i = (y * size + x) * 4
       px[i] = rgb[0]
       px[i + 1] = rgb[1]

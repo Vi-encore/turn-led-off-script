@@ -19,7 +19,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Callable
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 
 log = logging.getLogger(__name__)
 

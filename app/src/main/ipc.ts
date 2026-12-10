@@ -1,9 +1,18 @@
 import { Channels, LANGUAGE_SETTINGS, type LanguageInfo, type LanguageSetting, type ServiceStatus } from '@shared/api'
 import type { IpcResult } from '@shared/ipcResult'
-import type { ErrorCode, LedState, ScanResult } from '@shared/protocol'
+import { randomUUID } from 'node:crypto'
+import type { ErrorCode, LedState, ScanResult, Target } from '@shared/protocol'
+import {
+  applyStripsOp,
+  MAC_RE,
+  parseStripsOp,
+  StripsOpError,
+  type StripsOp,
+  type StripsSettings,
+} from '@shared/strips'
 import { resolveLanguage } from './language'
 import { ServiceError } from './serviceClient'
-import { MAC_RE, type SettingsStore } from './settings'
+import type { SettingsStore } from './settings'
 import type { Supervisor } from './supervisor'
 
 /** The part of ipcMain we use; tests pass a fake that records handlers. */
@@ -28,7 +37,12 @@ async function wrap<T>(fn: () => T | Promise<T>): Promise<IpcResult<T>> {
   try {
     return { ok: true, value: await fn() }
   } catch (e) {
-    const code: ErrorCode = e instanceof ServiceError ? e.code : e instanceof InvalidArgs ? 'invalid_args' : 'internal_error'
+    const code: ErrorCode =
+      e instanceof ServiceError
+        ? e.code
+        : e instanceof InvalidArgs || e instanceof StripsOpError
+          ? 'invalid_args'
+          : 'internal_error'
     return { ok: false, error: { code, message: (e as Error).message } }
   }
 }
@@ -41,14 +55,33 @@ async function wrap<T>(fn: () => T | Promise<T>): Promise<IpcResult<T>> {
  * here even though the service checks them too: the main process is the
  * trust boundary, and a clear `invalid_args` beats a round trip to Python.
  */
+/** A target from the window: one strip, one group, or (power only) all strips. */
+export function parseTarget(value: unknown, allowAll = false): Target {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const keys = Object.keys(v)
+  if (keys.length === 1 && typeof v.strip === 'string' && MAC_RE.test(v.strip)) return { strip: v.strip.toUpperCase() }
+  if (keys.length === 1 && typeof v.group === 'string' && v.group) return { group: v.group }
+  if (keys.length === 1 && v.all === true && allowAll) return { all: true }
+  throw new InvalidArgs('target must be {strip}, {group}' + (allowAll ? ' or {all: true}' : ''))
+}
+
 /**
- * Shared by the window and the tray menu: the service applies it now, and
- * the setting is saved so the next (re)start passes `--no-night-light-sync`.
+ * Shared by the window and the tray menu: apply one change to the strips
+ * and groups, save it, and send the result to the service. Saved even while
+ * the service is down: the next start sends it with `configure`.
  */
-export async function setNightLightSync(supervisor: Supervisor, settings: SettingsStore, enabled: boolean): Promise<LedState> {
-  const state = await supervisor.request('set_night_light_sync', { enabled })
-  settings.update({ nightLightSync: enabled })
-  return state
+export function changeStrips(
+  deps: { settings: SettingsStore; supervisor: Supervisor; onStripsChanged?: (s: StripsSettings) => void },
+  op: StripsOp,
+): StripsSettings {
+  const { strips, groups } = deps.settings.current
+  // Short random ids: they only need to be unique within this PC's settings.
+  const next = applyStripsOp({ strips, groups }, op, () => randomUUID().slice(0, 8))
+  const saved = deps.settings.update({ strips: next.strips, groups: next.groups })
+  const result = { strips: saved.strips, groups: saved.groups }
+  deps.supervisor.reconfigure()
+  deps.onStripsChanged?.(result)
+  return result
 }
 
 export interface IpcDeps {
@@ -61,6 +94,8 @@ export interface IpcDeps {
   hidePopup?: () => void
   /** After a language change: tell every window and rebuild the tray. */
   onLanguageChanged?: (info: LanguageInfo) => void
+  /** After the strips or groups changed: tell every window and rebuild the tray. */
+  onStripsChanged?: (strips: StripsSettings) => void
 }
 
 export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
@@ -71,19 +106,28 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
   on(Channels.getState, (): LedState | null => supervisor.state)
   on(Channels.getServiceStatus, (): ServiceStatus => supervisor.status)
 
-  on(Channels.setPower, (on: unknown) => {
+  on(Channels.setPower, (target: unknown, on: unknown) => {
+    const t = parseTarget(target, true)
     check(typeof on === 'boolean', 'on must be true or false')
-    return supervisor.request('power', { on: on as boolean })
+    return supervisor.request('power', { on: on as boolean, target: t })
   })
 
-  on(Channels.setColor, (r: unknown, g: unknown, b: unknown) => {
+  on(Channels.setColor, (target: unknown, r: unknown, g: unknown, b: unknown) => {
+    const t = parseTarget(target)
     check([r, g, b].every((c) => isInt(c, 0, 255)), 'color channels must be integers 0-255')
-    return supervisor.request('set_color', { r: r as number, g: g as number, b: b as number })
+    return supervisor.request('set_color', { r: r as number, g: g as number, b: b as number, target: t })
   })
 
-  on(Channels.setBrightness, (level: unknown) => {
+  on(Channels.setBrightness, (target: unknown, level: unknown) => {
+    const t = parseTarget(target)
     check(isInt(level, 0, 100), 'brightness must be an integer 0-100')
-    return supervisor.request('set_brightness', { level: level as number })
+    return supervisor.request('set_brightness', { level: level as number, target: t })
+  })
+
+  on(Channels.identify, (address: unknown) => {
+    check(typeof address === 'string' && MAC_RE.test(address), 'address must be a MAC address')
+    // Up to 15 s to reach a strip that is not connected yet, plus the blinking.
+    return supervisor.request('identify', { address: (address as string).toUpperCase() }, 30_000)
   })
 
   on(Channels.scan, (seconds: unknown = DEFAULT_SCAN_SECONDS): Promise<ScanResult[]> => {
@@ -92,20 +136,9 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
     return supervisor.request('scan', { seconds: s }, s * 1000 + 10_000)
   })
 
-  on(Channels.setDevice, async (address: unknown) => {
-    check(address === null || (typeof address === 'string' && MAC_RE.test(address)), 'address must be a MAC address or null')
-    const normalized = address === null ? null : (address as string).toUpperCase()
-    const state = await supervisor.request('set_device', { address: normalized })
-    // Saved only after the service accepted it, so settings never hold an
-    // address the service rejected. The next (re)start passes it as --address.
-    settings.update({ address: normalized })
-    return state
-  })
+  on(Channels.getStrips, (): StripsSettings => ({ strips: settings.current.strips, groups: settings.current.groups }))
 
-  on(Channels.setNightLightSync, (enabled: unknown) => {
-    check(typeof enabled === 'boolean', 'enabled must be true or false')
-    return setNightLightSync(supervisor, settings, enabled as boolean)
-  })
+  on(Channels.changeStrips, (op: unknown) => changeStrips(deps, parseStripsOp(op)))
 
   const languageInfo = (): LanguageInfo => {
     const system = systemLanguages()

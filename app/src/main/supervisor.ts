@@ -1,5 +1,5 @@
 import type { ServiceStatus } from '@shared/api'
-import type { CommandName, Commands, LedState } from '@shared/protocol'
+import type { CommandName, Commands, LedState, ServiceConfig } from '@shared/protocol'
 import { ServiceClient, ServiceError, type ChildLike } from './serviceClient'
 
 /**
@@ -19,6 +19,8 @@ export const SESSION_END_RESTART_DELAY_MS = 60_000
 export interface SupervisorOptions {
   /** Start a new service process. Called again for every restart, so it can use the latest settings. */
   spawn(): ChildLike
+  /** The strips and groups to send with `configure` after every `ready` (read each time). */
+  config(): ServiceConfig
   onStatus(status: ServiceStatus): void
   onState(state: LedState): void
   log(message: string): void
@@ -48,6 +50,11 @@ export class Supervisor {
   private stopping = false
   private restartsPaused = false
   private lastStderr = ''
+  /**
+   * The `configure` in flight. Every other request waits for it: the
+   * service must know the strips before it gets a command for one of them.
+   */
+  private configuring: Promise<unknown> = Promise.resolve()
 
   private readonly minDelayMs: number
   private readonly maxDelayMs: number
@@ -83,7 +90,21 @@ export class Supervisor {
     if (!this.client || this._status.kind !== 'ready') {
       return Promise.reject(new ServiceError('service_unavailable', this.unavailableReason()))
     }
-    return this.client.request(cmd, params, timeoutMs)
+    const client = this.client
+    return this.configuring.then(() => client.request(cmd, params, timeoutMs))
+  }
+
+  /** Send the current strips and groups again (after the user changed them). */
+  reconfigure(): void {
+    if (this.client && this._status.kind === 'ready') this.sendConfig(this.client)
+  }
+
+  /** `afterPrevious`: wait for a configure still in flight, then send the settings as they are then. */
+  private sendConfig(client: ServiceClient, afterPrevious = true): void {
+    const send = () => client.request('configure', this.opts.config())
+    this.configuring = (afterPrevious ? this.configuring.then(send) : send())
+      .then((state) => this.setState(state))
+      .catch((e) => this.opts.log(`configure failed: ${(e as Error).message}`))
   }
 
   /**
@@ -157,13 +178,11 @@ export class Supervisor {
 
     const client: ServiceClient = new ServiceClient(child, {
       onReady: () => {
+        // A new process knows no strips yet: configure first. Requests made
+        // from now on wait for it (see `configuring`), so marking the service
+        // ready right away is safe. The answer is the full state.
+        this.sendConfig(client, false)
         this.setStatus({ kind: 'ready' })
-        // The service also emits `state` right after `ready`, but ask anyway
-        // so the window gets a full state even if that event was missed.
-        client
-          .request('get_state')
-          .then((state) => this.setState(state))
-          .catch((e) => this.opts.log(`get_state after ready failed: ${(e as Error).message}`))
       },
       onState: (state) => this.setState(state),
       onFatal: (message) => {

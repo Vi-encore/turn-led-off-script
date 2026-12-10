@@ -12,8 +12,9 @@ from dotenv import load_dotenv
 
 from . import protocol
 from .app import Service, attach
-from .led import LedConnection
+from .led import LedConnection, blink_unconfigured
 from .state_store import StateStore
+from .strips import StripConfig, Strips
 
 log = logging.getLogger("service")
 
@@ -33,11 +34,6 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="keep running when stdin closes (for running without Electron, e.g. via pythonw)",
     )
     parser.add_argument("--no-power-events", action="store_true", help="do not handle shutdown/sleep")
-    parser.add_argument(
-        "--no-night-light-sync",
-        action="store_true",
-        help="start with Night Light sync disabled (the app passes this when the user turned sync off)",
-    )
     return parser.parse_args(argv)
 
 
@@ -84,13 +80,21 @@ async def run(args: argparse.Namespace) -> None:
     store = StateStore(args.data_dir / "state.json")
     store.load()
     address = resolve_address(args.address)
-    log.info("Сервіс запускається. Стрічка: %s", address or "не задана")
+    log.info("Сервіс запускається. Стрічка з командного рядка або .env: %s", address or "не задана")
 
-    led = LedConnection(address, store)
-    # The flag matters from the very first moment: with sync enabled, start()
-    # would turn the strip on if Night Light is active, before any client
-    # had a chance to send set_night_light_sync.
-    service = Service(writer, led, sync_enabled=not args.no_night_light_sync)
+    # One Bluetooth adapter: connection attempts to different strips take turns.
+    connect_lock = asyncio.Semaphore(1)
+
+    def make_connection(strip_address, memory):
+        return LedConnection(strip_address, memory, connect_lock=connect_lock)
+
+    async def blink(strip_address):
+        await blink_unconfigured(strip_address, connect_lock=connect_lock)
+
+    # Used only when nobody sends `configure` (started from a terminal):
+    # behave like the first version, Night Light and shutdown on.
+    implicit = ([StripConfig(address, night_light=True, off_with_pc=True)] if address else [], [])
+    service = Service(writer, Strips(store, make_connection), blink=blink, implicit_config=implicit)
     hooks = attach(service, loop)
 
     from .night_light import NightLightWatcher

@@ -1,5 +1,5 @@
 import type { Language, RestartReason } from '@shared/api'
-import type { ErrorCode } from '@shared/protocol'
+import type { Connection, ErrorCode } from '@shared/protocol'
 
 /**
  * Every text the window shows. Each language file is typed as `Messages`,
@@ -18,6 +18,10 @@ export interface Messages {
     disconnected: string
     disconnectedHint: string
     connecting: string
+    released: string
+    releasedHint: string
+    /** A group tab with some members unreachable. */
+    groupConnected(connected: number, total: number): string
     reasons: Record<RestartReason, string>
   }
   /** Known error codes; anything else shows the error's own message. */
@@ -26,21 +30,70 @@ export interface Messages {
   power: string
   color: string
   brightness: string
+  /** A group value that differs between its strips. */
+  mixed: string
+  /** The name of a strip without one. */
+  stripN(n: number): string
+  /** The name of a group without one. */
+  unnamedGroup: string
+  /** One word per connection state, for lists. */
+  connection: Record<Connection, string>
+  tabs: {
+    label: string
+  }
+  members: {
+    title: string
+    adjust(name: string): string
+  }
   nightLight: {
     title: string
     now(active: boolean | null): string
   }
-  device: {
+  strips: {
     title: string
-    notChosen: string
-    find: string
+    empty: string
+    add: string
+    newGroup: string
+    groupName: string
+    create: string
+    save: string
+    cancel: string
+    noGroup: string
+    groupOf(name: string): string
+    connectionOf(name: string): string
+    blink: string
+    blinkOf(name: string): string
+    rename: string
+    renameOf(name: string): string
+    remove: string
+    removeOf(name: string): string
+    confirmRemove(name: string): string
+    nightLight: string
+    offWithPc: string
+    inGroup(name: string): string
+    releasedNote: string
+    members(n: number): string
+    join: string
+    split: string
+    splitNote: string
+    deleteGroup: string
+    confirmDeleteGroup(name: string): string
+  }
+  add: {
+    title: string
     scanning: string
     scanAgain: string
     nothingFound: string
     noName: string
-    chosen: string
+    signal(rssi: number | null): string
+    blink: string
     choose: string
     chooseLabel(name: string): string
+    name: string
+    group: string
+    add: string
+    back: string
+    close: string
   }
   autostart: {
     title: string

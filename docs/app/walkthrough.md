@@ -58,7 +58,7 @@ It decodes with `StringDecoder`, not `chunk.toString()`, because a Ukrainian let
 
 File: [src/main/serviceClient.ts](../../app/src/main/serviceClient.ts).
 
-- **Handshake.** Commands are refused until the `ready` event arrives. If `ready` reports a protocol version other than 1, the client reports a fatal error instead of guessing.
+- **Handshake.** Commands are refused until the `ready` event arrives. If `ready` reports a protocol version other than 2, the client reports a fatal error instead of guessing.
 - **Matching by `id`.** Every request gets a fresh number, and a `pending` map keeps the promise for each one. When a response arrives, its `id` finds the right promise. Order does not matter, which is essential: the service handles requests concurrently, so a slow `scan` can answer after a quick `power` sent later.
 - **Timeouts.** Each request has a timer (20 s by default, and the scan time plus 10 s for scans). On timeout, the entry is removed from `pending`, so a late response finds nothing and is ignored with a log line.
 - **Exit.** When the process dies, every pending promise is rejected right away instead of waiting for its timeout.
@@ -75,7 +75,8 @@ The supervisor keeps the service alive for the whole life of the app.
 - **Useful errors.** The last stderr line is attached to the error. A Python crash prints its reason last (`ModuleNotFoundError: ...`), so the window can show *why* it failed.
 - **Polite stop.** `stop()` sends `shutdown`, closes stdin, waits up to 3 s, and only then kills the process.
 - **PC shutdown.** During a Windows shutdown, `stop({sessionEnding: true})` never kills. Windows has already told the service itself to shut down, and the service is busy switching the strip off. Killing it would leave the strip on.
-- **Fresh settings on restart.** `spawn` is a function, called on every (re)start. A restart therefore always uses the latest settings (address, sync).
+- **Configure before anything else.** A new service process knows no strips. Right after every `ready` the supervisor sends `configure` with the strips and groups from the settings (`config()` is read each time, so a restart gets the latest list), and its answer is the first full state. The status turns `ready` at once, but every other request is chained after the `configure` in flight (`configuring`), so a command can never reach the service before it knows the strip.
+- **Reconfigure on change.** When the user changes the strips or groups, `reconfigure()` sends `configure` again; the service applies only the difference (a new strip connects, a removed one disconnects, the others keep their connection).
 
 ### 3.4 Starting Python: `serviceProcess`
 
@@ -84,6 +85,7 @@ File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
 - **`python.exe`, not `pythonw.exe`.** pythonw has no stdin/stdout, and the service would run in standalone mode, deaf to us.
 - **`cwd` is the repo root**, because `python -m service` finds the package relative to the working directory.
 - **`windowsHide: true`** stops a console window from flashing up.
+- **No strip arguments.** The strips arrive with `configure`; the command line only has test flags (`--data-dir`, `--no-power-events`).
 - **A missing interpreter becomes a readable error** ("Python not found at …"), shown in the window instead of a cryptic `spawn ENOENT`.
 
 ---
@@ -94,9 +96,12 @@ File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
 
 File: [src/main/settings.ts](../../app/src/main/settings.ts).
 
-The app owns three settings: the chosen strip address, whether Night Light sync is on, and the window language. They live in `settings.json` in Electron's `userData` folder. The first two are passed to the service as flags (`--address`, `--no-night-light-sync`) on every start; the language is only the app's business (see [Languages](#languages)).
+The app owns the list of strips (address, name, group, the Night Light and "turn off with the PC" checkboxes, the connect switch), the groups (name, joined or split, their checkboxes), the window language and whether the tray hint was shown. They live in `settings.json` in Electron's `userData` folder. The strips and groups go to the service with `configure` ([`toServiceConfig`](../../app/src/shared/strips.ts)); names and the language are only the app's business.
 
-- **Why the sync setting is a start-up flag** and not a command sent after `ready`: the service decides at start whether to turn the strip on for Night Light. A command would arrive too late.
+- **One place for every change.** [src/shared/strips.ts](../../app/src/shared/strips.ts) has `applyStripsOp`, a pure function from (settings, operation) to new settings: add, rename, remove or move a strip, create, rename, split or delete a group, set checkboxes and connect switches. It never changes its input, and it holds the rules: a strip leaving a group takes the group's checkboxes with it, so its behavior does not change on its own. The window and the tray both go through it (`changeStrips` in [ipc.ts](../../app/src/main/ipc.ts)): apply, save, `reconfigure`, broadcast `led:strips`.
+- **Saved even while the service is down.** A change is saved first; a service that is restarting gets it with the next `configure`.
+- **Migration from the first version.** The first version kept one `address` and one `nightLightSync`. On load, such a file is copied once to `settings.v1.json` and becomes one strip without a name, with Night Light as the old sync switch said. `address: null` meant "the service takes `MAC_ADDRESS` from `.env`", so the migration reads `.env` for that case (`readEnvAddress`).
+- **Validation on load.** Broken entries are dropped one by one: a strip with a bad address, a duplicate, a group reference to a group that does not exist (the strip stays, without a group).
 - **Atomic write:** write a temp file, then rename it over the real one. A rename either happens completely or not at all, so a crash mid-save cannot leave half a file.
 - **A broken or edited-by-hand file** is not fatal. Invalid fields fall back to defaults one by one.
 
@@ -130,7 +135,8 @@ File: [src/main/ipc.ts](../../app/src/main/ipc.ts).
 - **One channel per operation** (`led:set-power`, `led:set-color`, ...), not one generic "send any command" channel. The page can never send `shutdown`, `set_device` with junk, or anything we did not plan for.
 - **Every handler validates its arguments.** The main process is the trust boundary, so it checks even though the service checks too.
 - **Handlers never throw.** They return `{ok: true, value}` or `{ok: false, error: {code, message}}`. Electron turns a thrown error into a plain string and drops our `code`, which the UI needs in order to pick a message.
-- **Address and sync are saved only after the service accepted them**, so settings never hold a value the service rejected.
+- **Targets.** `setPower`, `setColor` and `setBrightness` take a target first: `{strip}`, `{group}` or (power only) `{all: true}`. `parseTarget` accepts exactly one of them.
+- **Strip changes come as one operation**, `led:change-strips`, checked by `parseStripsOp` before anything is saved.
 
 ### Preload
 
@@ -149,13 +155,17 @@ File: [src/preload/index.ts](../../app/src/preload/index.ts).
 Entry: [src/renderer/src/App.tsx](../../app/src/renderer/src/App.tsx).
 
 - **[`useLed`](../../app/src/renderer/src/lib/useLed.ts)** subscribes to events *first* and then fetches the current values. In the other order, an event arriving between the fetch and the subscription would be lost. A fetched value is used only if no event has arrived yet, since an event is always newer.
-- **[`describeStatus`](../../app/src/renderer/src/lib/status.ts)** turns the service status plus the strip connection into one header line, and decides whether the controls are enabled. It is a pure function, so every combination is unit-tested.
+- **[`tabView`](../../app/src/renderer/src/lib/tabView.ts)** turns the service state into what the controls show for one tab, a strip on its own or a joined group: a group counts as connected while any member is, and a color or brightness that differs between members shows nothing. Until the tabs arrive, the window shows the first tab (`firstTabView`), which with one strip is that strip.
+- **[`describeStatus`](../../app/src/renderer/src/lib/status.ts)** turns the service status plus the shown strip's connection into one header line, and decides whether the controls are enabled. It is a pure function, so every combination is unit-tested.
 - **[`PowerToggle`](../../app/src/renderer/src/components/PowerToggle.tsx)** is deliberately *not optimistic*. It always shows the strip's real state from the service, and only marks itself busy while a request is in flight. When a command fails, nothing has to be rolled back, because it never pretended.
 - **Color and brightness while dragging** ([`useLiveControl`](../../app/src/renderer/src/lib/useLiveControl.ts) + [`throttle`](../../app/src/renderer/src/lib/throttle.ts)):
   - Input events fire ~60 times a second. The throttle sends at most one every 60 ms, always including the final value, so the strip follows the drag and ends exactly where it stopped.
   - The service coalesces too (latest value wins, at most one write per 50 ms), so a few extra requests do no harm.
   - During the drag, and 500 ms after it, the control shows its *own* value and ignores incoming state. Responses for older values are still arriving, and applying them would make the handle jump backwards.
-- **[`DevicePanel`](../../app/src/renderer/src/components/DevicePanel.tsx)** scans for 5 s, sorts likely strips first and then by signal, and on "Вибрати" calls `setDevice`. The main process remembers the address.
+- **Tabs** ([`TabBar`](../../app/src/renderer/src/components/TabBar.tsx)): with one strip the window looks as before, without tabs. Otherwise there is one tab per joined group and per separate strip (`showTabs`). The controls are keyed by the tab, so a slider drag in progress can never send to the next tab. A tab that disappears (strip removed, group split) falls back to the first one. A group's power switch shows `aria-checked="mixed"` for partial, and a group color that differs between strips says "mixed" instead of a swatch.
+- **[`GroupMembers`](../../app/src/renderer/src/components/GroupMembers.tsx)** lists a group's strips; each row opens its own color and brightness, sent with target `{strip}`, so only that strip changes.
+- **[`StripsSection`](../../app/src/renderer/src/components/StripsSection.tsx)** ("My strips") shows every strip and group with their switches and checkboxes. Each action is one `changeStrips` operation; rename and remove/delete are inline ([`InlineEdit`, `Confirm`](../../app/src/renderer/src/components/InlineEdit.tsx)), with a confirm step for removing.
+- **[`AddStripDialog`](../../app/src/renderer/src/components/AddStripDialog.tsx)** scans for 5 s, hides strips already added, sorts likely strips first and then by signal, and shows 0–4 signal bars (from about −90 to −60 dBm). "Blink" makes a device blink before it is added, which tells two strips with the same name apart.
 - **Errors** are shown as short messages ([`useToasts`](../../app/src/renderer/src/lib/useToasts.ts)) that disappear after 4 s. [`errorMessage`](../../app/src/renderer/src/lib/status.ts) maps protocol codes to text in the current language.
 - **Styling** ([styles.css](../../app/src/renderer/src/styles.css)) uses plain CSS with variables and follows the OS light/dark setting through `prefers-color-scheme`. A theme switch and accent color will only need to change the variables.
 
@@ -183,7 +193,7 @@ The rule for this part: everything that *decides* something is a pure function w
 
 ### The icon is drawn in code
 
-The icon is a light bulb with three looks (`iconLook`): **on** (the glass filled with the strip's color inside the outline), **off** (the outline only), **offline** (a faded outline). `drawIcon` computes every pixel. The bulb is described with *signed distance functions*: for any point, a function returns how far it is from the shape's edge, negative inside. The glass is a circle smoothly joined (a "smooth minimum") to a neck that narrows downwards, plus a rectangle for the base. A point is on the outline when it is inside the glass but closer to its edge than the stroke width. Each pixel is sampled 4×4 times, and the share of samples that hit the shape becomes its opacity, which gives smooth edges without a graphics library. `encodePng` writes those pixels as a PNG (a signature, three chunks, each with a CRC, and the pixel rows compressed with `zlib`), and the icon gets three sizes, 16, 24 and 32 px, for 100 %, 150 % and 200 % display scaling.
+The icon is a light bulb with three looks (`iconLook`), computed over all strips: **on** when any connected strip is lit (the glass filled with their color, or white when the lit strips differ), **off** (the outline only), **offline** when the service is not ready or no strip is connected (a faded outline). An amber dot in the top right corner marks a strip that cannot be reached; a strip the user disconnected on purpose does not count. `drawIcon` computes every pixel. The bulb is described with *signed distance functions*: for any point, a function returns how far it is from the shape's edge, negative inside. The glass is a circle smoothly joined (a "smooth minimum") to a neck that narrows downwards, plus a rectangle for the base. A point is on the outline when it is inside the glass but closer to its edge than the stroke width. Each pixel is sampled 4×4 times, and the share of samples that hit the shape becomes its opacity, which gives smooth edges without a graphics library. `encodePng` writes those pixels as a PNG (a signature, three chunks, each with a CRC, and the pixel rows compressed with `zlib`), and the icon gets three sizes, 16, 24 and 32 px, for 100 %, 150 % and 200 % display scaling.
 
 - **The color is shown at full strength** (`iconColor`): the icon shows *which* color, the strip shows how bright. A dark red is still clearly red in the tray.
 - **The ring's ink follows the taskbar**, not the app theme: Windows lets the taskbar be dark while apps are light. `nativeTheme.shouldUseDarkColorsForSystemIntegratedUI` tells which.
@@ -191,7 +201,7 @@ The icon is a light bulb with three looks (`iconLook`): **on** (the glass filled
 
 ### The panel is the same page
 
-The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
+The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. With one tab it shows the quick controls; with several it lists the tabs as rows (name, status, color, power switch) that expand into brightness and color. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
 
 - **Position** ([`popupPosition`](../../app/src/main/popupPosition.ts)): centered on the icon, against the taskbar side of the work area (the screen minus the taskbar), clamped inside it. Works for a taskbar at any edge and on a second monitor with negative coordinates.
 - **Created on the first click, then kept**: later clicks only move and show it, so it opens instantly.
@@ -200,7 +210,7 @@ The panel is a second, frameless `BrowserWindow` that loads the same `index.html
 
 ### Menu and texts
 
-[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView` (connected, power, sync, autostart). The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
+[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView`. The power item acts on all strips (target `{all: true}`): "turn off" while any strip is on. The Night Light checkbox is there only while the window has a single tab, and sets that tab's checkbox; with several tabs it would be unclear which one it means. The tooltip counts lit strips and names the ones that cannot be reached, by name or "Strip N". The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
 
 ### Close, quit, second launch
 
@@ -246,11 +256,12 @@ Run `npm test` in `app/`.
 | Line splitting, UTF-8 | `lineDecoder.test.ts` | Plain unit tests |
 | Protocol client | `serviceClient.test.ts` | Fake child process, fake timers |
 | Restart/backoff/stop | `supervisor.test.ts` | Fake child, fake timers (minutes pass instantly) |
-| Settings, log | `settings.test.ts`, `logger.test.ts` | Temp folders |
+| Settings and migration, log | `settings.test.ts`, `logger.test.ts` | Temp folders |
+| Strip and group operations, tabs | `src/shared/strips.test.ts` | Plain unit tests |
 | Language choice | `language.test.ts` | Plain unit tests over system-language lists |
 | Tray icon, menu, panel position, autostart | `trayIcon.test.ts`, `trayMenu.test.ts`, `popupPosition.test.ts`, `autostart.test.ts` | Pure functions; the PNG test decodes the result with `zlib`; autostart uses a fake `app` and an in-memory fake `schtasks` |
 | IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
-| Real service | `serviceProcess.test.ts` | Starts `.venv` Python with a fake address; skipped without `.venv` |
+| Real service | `serviceProcess.test.ts` | Starts `.venv` Python and configures a fake strip with its connection switched off, so no Bluetooth is touched; skipped without `.venv` |
 | UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |
 
 Things tests cannot cover are checked by hand on the real strip: live dragging, PC shutdown, a crash in Task Manager. They are listed in the change's `tasks.md`, group 8.

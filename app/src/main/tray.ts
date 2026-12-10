@@ -5,6 +5,7 @@ import { popupPosition } from './popupPosition'
 import { iconLook, iconPngs, sameLook, type IconLook } from './trayIcon'
 import { buildTrayMenu, trayTooltip, trayView, type TrayActions } from './trayMenu'
 import type { TrayText } from './trayText'
+import type { StripsSettings } from '@shared/strips'
 
 export const POPUP_SIZE = { width: 320, height: 500 }
 
@@ -16,6 +17,8 @@ export interface TrayDeps {
   status(): ServiceStatus
   state(): LedState | null
   autostart(): boolean
+  /** Names for the tooltip, tabs for the menu. */
+  strips(): StripsSettings
   actions: TrayActions
   /** Creates the (hidden) panel window and starts loading it. */
   createPopup(): BrowserWindow
@@ -50,6 +53,7 @@ export class TrayController {
     const status = this.deps.status()
     const state = this.deps.state()
     const text = this.deps.text()
+    const strips = this.deps.strips()
 
     const look = iconLook(status, state)
     if (!this.look || !sameLook(this.look, look)) {
@@ -57,7 +61,7 @@ export class TrayController {
       this.tray.setImage(this.icon(look))
     }
 
-    const tooltip = trayTooltip(text, status, state)
+    const tooltip = trayTooltip(text, status, state, strips)
     if (tooltip !== this.tooltip) {
       this.tooltip = tooltip
       this.tray.setToolTip(tooltip)
@@ -65,7 +69,7 @@ export class TrayController {
 
     // Rebuild the menu only when something it shows changed, not on every
     // brightness event while a slider is dragged.
-    const view = trayView(status, state, this.deps.autostart())
+    const view = trayView(status, state, strips, this.deps.autostart())
     const key = JSON.stringify([view, text.openWindow])
     if (key !== this.menuKey) {
       this.menuKey = key

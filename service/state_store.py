@@ -1,8 +1,16 @@
-"""Remembers the last color and brightness across restarts (state.json).
+"""Remembers the last color and brightness of every strip across restarts (state.json).
 
 Why a file in the service and not a setting in Electron: Night Light sync and
-waking from sleep turn the strip on without any UI involved, and the service
+waking from sleep turn the strips on without any UI involved, and the service
 must also work on its own from a terminal.
+
+File format:
+
+    {"strips": {"AA:BB:CC:DD:EE:FF": {"color": [255, 140, 60], "brightness": 60}}}
+
+The first version kept one strip at the top level ({"color": ..., "brightness": ...})
+without an address. Such a file is given to the first strip that asks for its
+memory, which is the first configured strip, and rewritten in the new format.
 """
 
 import asyncio
@@ -16,12 +24,33 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
+class StripMemory:
+    """What one strip remembers. LedConnection only sees this small interface."""
+
+    def __init__(self, owner: "StateStore", address: str, color=None, brightness=None):
+        self._owner = owner
+        self.address = address
+        self.color: tuple[int, int, int] | None = color
+        self.brightness: int | None = brightness
+
+    def update(self, *, color=None, brightness=None) -> None:
+        if color is not None:
+            self.color = tuple(color)
+        if brightness is not None:
+            self.brightness = brightness
+        self._owner.schedule_save()
+
+    async def flush(self) -> None:
+        await self._owner.flush()
+
+
 class StateStore:
     def __init__(self, path: Path, min_interval: float = 1.0):
         self.path = Path(path)
         self.min_interval = min_interval
-        self.color: tuple[int, int, int] | None = None
-        self.brightness: int | None = None
+        self._strips: dict[str, StripMemory] = {}
+        self._legacy: tuple | None = None  # (color, brightness) from the old format
+        self._dirty = False
         self._last_save = 0.0
         self._save_task: asyncio.Task | None = None
 
@@ -33,27 +62,54 @@ class StateStore:
         except (OSError, ValueError) as e:
             log.warning("Не вдалося прочитати %s, починаю з чистого стану: %s", self.path, e)
             return
+        if not isinstance(data, dict):
+            log.warning("Неочікуваний вміст %s, починаю з чистого стану", self.path)
+            return
 
-        color = data.get("color") if isinstance(data, dict) else None
-        if isinstance(color, list) and len(color) == 3 and all(_is_byte(c) for c in color):
-            self.color = tuple(color)
-        brightness = data.get("brightness") if isinstance(data, dict) else None
-        if _is_int(brightness) and 0 <= brightness <= 100:
-            self.brightness = brightness
+        strips = data.get("strips")
+        if isinstance(strips, dict):
+            for address, entry in strips.items():
+                if isinstance(address, str) and isinstance(entry, dict):
+                    color, brightness = _parse_entry(entry)
+                    self._strips[address.upper()] = StripMemory(self, address.upper(), color, brightness)
+            return
 
-    def update(self, *, color=None, brightness=None) -> None:
-        """Record a new value and schedule a save (at most once per min_interval).
+        color, brightness = _parse_entry(data)
+        if color is not None or brightness is not None:
+            self._legacy = (color, brightness)
+
+    def strip(self, address: str) -> StripMemory:
+        """The memory of one strip, created empty if it has none yet."""
+        address = address.upper()
+        memory = self._strips.get(address)
+        if memory is None:
+            memory = StripMemory(self, address)
+            if self._legacy is not None:
+                memory.color, memory.brightness = self._legacy
+                self._legacy = None
+                log.info("Запам'ятований колір зі старого формату віддано стрічці %s", address)
+                self._dirty = True
+            self._strips[address] = memory
+        return memory
+
+    def forget(self, address: str) -> None:
+        if self._strips.pop(address.upper(), None) is not None:
+            self.schedule_save()
+
+    def schedule_save(self) -> None:
+        """Save soon, at most once per min_interval.
 
         Throttled because dragging a slider produces up to 20 values per second
         and there is no point rewriting the file that often; only the final
         value matters.
         """
-        if color is not None:
-            self.color = tuple(color)
-        if brightness is not None:
-            self.brightness = brightness
+        self._dirty = True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no loop (tests, shutdown): the next flush writes it
         if self._save_task is None or self._save_task.done():
-            self._save_task = asyncio.get_running_loop().create_task(self._save_later())
+            self._save_task = loop.create_task(self._save_later())
 
     async def flush(self) -> None:
         if self._save_task is not None and not self._save_task.done():
@@ -71,9 +127,15 @@ class StateStore:
         self._write()
 
     def _write(self) -> None:
-        if self.color is None and self.brightness is None:
+        if not self._dirty:
             return
-        data = {"color": list(self.color) if self.color else None, "brightness": self.brightness}
+        data = {
+            "strips": {
+                address: {"color": list(m.color) if m.color else None, "brightness": m.brightness}
+                for address, m in self._strips.items()
+                if m.color is not None or m.brightness is not None
+            }
+        }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # Atomic write: write a temp file next to the target, then rename
@@ -84,8 +146,17 @@ class StateStore:
                 json.dump(data, f)
             os.replace(tmp, self.path)
             self._last_save = time.monotonic()
+            self._dirty = False
         except OSError as e:
             log.warning("Не вдалося зберегти %s: %s", self.path, e)
+
+
+def _parse_entry(entry: dict):
+    color = entry.get("color")
+    color = tuple(color) if isinstance(color, list) and len(color) == 3 and all(_is_byte(c) for c in color) else None
+    brightness = entry.get("brightness")
+    brightness = brightness if _is_int(brightness) and 0 <= brightness <= 100 else None
+    return color, brightness
 
 
 def _is_int(value) -> bool:

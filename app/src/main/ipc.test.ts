@@ -6,11 +6,14 @@ import { DEFAULT_SETTINGS, type AppSettings, type SettingsStore } from './settin
 import type { Supervisor } from './supervisor'
 import { sampleState } from './testing/samples'
 
+const ADDR = '12:34:56:78:9A:BC'
+
 function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
   const ipc: IpcMainLike = { handle: (channel, fn) => handlers.set(channel, fn) }
   const request = vi.fn(requestImpl ?? (async () => sampleState()))
-  const supervisor = { request, state: sampleState(), status: { kind: 'ready' } } as unknown as Supervisor
+  const reconfigure = vi.fn()
+  const supervisor = { request, reconfigure, state: sampleState(), status: { kind: 'ready' } } as unknown as Supervisor
   const current = { ...DEFAULT_SETTINGS }
   const update = vi.fn((patch: Partial<AppSettings>) => Object.assign(current, patch))
   const settings = { update, current } as unknown as SettingsStore
@@ -19,9 +22,19 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const showMainWindow = vi.fn()
   const hidePopup = vi.fn()
   const onLanguageChanged = vi.fn()
-  registerIpc(ipc, { supervisor, settings, systemLanguages: () => ['uk', 'en-US'], autostart, showMainWindow, hidePopup, onLanguageChanged })
+  const onStripsChanged = vi.fn()
+  registerIpc(ipc, {
+    supervisor,
+    settings,
+    systemLanguages: () => ['uk', 'en-US'],
+    autostart,
+    showMainWindow,
+    hidePopup,
+    onLanguageChanged,
+    onStripsChanged,
+  })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
-  return { call, request, update, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged }
+  return { call, request, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged }
 }
 
 describe('registerIpc', () => {
@@ -34,9 +47,10 @@ describe('registerIpc', () => {
         Channels.setPower,
         Channels.setColor,
         Channels.setBrightness,
+        Channels.identify,
         Channels.scan,
-        Channels.setDevice,
-        Channels.setNightLightSync,
+        Channels.getStrips,
+        Channels.changeStrips,
         Channels.getLanguage,
         Channels.setLanguage,
         Channels.getAutostart,
@@ -53,15 +67,20 @@ describe('registerIpc', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  const T = { strip: ADDR }
+
   it.each([
-    [Channels.setPower, ['yes']],
-    [Channels.setColor, [256, 0, 0]],
-    [Channels.setColor, [1.5, 0, 0]],
-    [Channels.setBrightness, [101]],
+    [Channels.setPower, [T, 'yes']],
+    [Channels.setPower, [{ strip: 'nope' }, true]],
+    [Channels.setPower, [{ strip: ADDR, group: 'g' }, true]],
+    [Channels.setColor, [T, 256, 0, 0]],
+    [Channels.setColor, [T, 1.5, 0, 0]],
+    [Channels.setColor, [{ all: true }, 1, 2, 3]],
+    [Channels.setBrightness, [T, 101]],
+    [Channels.setBrightness, [undefined, 10]],
+    [Channels.identify, ['not-a-mac']],
     [Channels.scan, [0]],
     [Channels.scan, [60]],
-    [Channels.setDevice, ['not-a-mac']],
-    [Channels.setNightLightSync, [1]],
   ])('%s rejects invalid args %j', async (channel, args) => {
     const { call, request } = setup()
     expect(await call(channel, ...args)).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
@@ -70,40 +89,59 @@ describe('registerIpc', () => {
 
   it('maps valid calls to protocol requests', async () => {
     const { call, request } = setup()
-    await call(Channels.setPower, true)
-    await call(Channels.setColor, 255, 140, 60)
-    await call(Channels.setBrightness, 0)
+    await call(Channels.setPower, { all: true }, true)
+    await call(Channels.setColor, { group: 'g1' }, 255, 140, 60)
+    await call(Channels.setBrightness, { strip: ADDR.toLowerCase() }, 0)
+    await call(Channels.identify, ADDR.toLowerCase())
     await call(Channels.scan, 5)
     expect(request.mock.calls).toEqual([
-      ['power', { on: true }],
-      ['set_color', { r: 255, g: 140, b: 60 }],
-      ['set_brightness', { level: 0 }],
+      ['power', { on: true, target: { all: true } }],
+      ['set_color', { r: 255, g: 140, b: 60, target: { group: 'g1' } }],
+      ['set_brightness', { level: 0, target: { strip: ADDR } }],
+      ['identify', { address: ADDR }, 30_000],
       ['scan', { seconds: 5 }, 15_000],
     ])
   })
 
-  it('saves the device address after the service accepts it', async () => {
-    const { call, request, update } = setup()
-    await call(Channels.setDevice, '12:34:56:78:9a:bc')
-    expect(request).toHaveBeenCalledWith('set_device', { address: '12:34:56:78:9A:BC' })
-    expect(update).toHaveBeenCalledWith({ address: '12:34:56:78:9A:BC' })
+  it('changes the strips: saves, reconfigures the service and announces it', async () => {
+    const { call, update, reconfigure, onStripsChanged } = setup()
+    const result = (await call(Channels.changeStrips, { op: 'addStrip', address: ADDR.toLowerCase(), name: 'Table', group: null })) as {
+      ok: true
+      value: { strips: { address: string; name: string }[] }
+    }
+    expect(result.ok).toBe(true)
+    expect(result.value.strips).toMatchObject([{ address: ADDR, name: 'Table' }])
+    expect(update).toHaveBeenCalled()
+    expect(reconfigure).toHaveBeenCalled()
+    expect(onStripsChanged).toHaveBeenCalledWith(result.value)
+    expect(await call(Channels.getStrips)).toEqual({ ok: true, value: result.value })
   })
 
-  it('saves the sync setting', async () => {
-    const { call, update } = setup()
-    await call(Channels.setNightLightSync, false)
-    expect(update).toHaveBeenCalledWith({ nightLightSync: false })
+  it('creates groups with fresh ids', async () => {
+    const { call, current } = setup()
+    await call(Channels.changeStrips, { op: 'createGroup', name: 'Desk' })
+    await call(Channels.changeStrips, { op: 'createGroup', name: 'Bed' })
+    const ids = current.groups.map((g) => g.id)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
   })
 
-  it('does not save when the service refuses', async () => {
-    const { call, update } = setup(async () => {
-      throw new ServiceError('service_unavailable', 'down')
-    })
-    expect(await call(Channels.setNightLightSync, false)).toEqual({
+  it('rejects a bad strips operation without saving', async () => {
+    const { call, update, reconfigure } = setup()
+    expect(await call(Channels.changeStrips, { op: 'removeStrip', address: ADDR })).toMatchObject({
       ok: false,
-      error: { code: 'service_unavailable', message: 'down' },
+      error: { code: 'invalid_args' },
     })
+    expect(await call(Channels.changeStrips, { op: 'dance' })).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
     expect(update).not.toHaveBeenCalled()
+    expect(reconfigure).not.toHaveBeenCalled()
+  })
+
+  it('passes service errors through', async () => {
+    const { call } = setup(async () => {
+      throw new ServiceError('not_connected', 'gone')
+    })
+    expect(await call(Channels.setPower, T, true)).toEqual({ ok: false, error: { code: 'not_connected', message: 'gone' } })
   })
 
   it('reports the language: auto follows the system list', async () => {

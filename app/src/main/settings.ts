@@ -1,27 +1,66 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { LANGUAGE_SETTINGS, type LanguageSetting } from '@shared/api'
+import { MAC_RE, MAX_NAME_LENGTH, type GroupSetting, type StripSetting, type StripsSettings } from '@shared/strips'
 
-export interface AppSettings {
-  /** MAC address of the chosen strip; null means "not chosen, let the service use .env". */
-  address: string | null
-  nightLightSync: boolean
+export interface AppSettings extends StripsSettings {
   /** Window language; `auto` follows the Windows display-language list on every start. */
   language: LanguageSetting
   /** The "still running in the tray" notification was shown once already. */
   trayHintShown: boolean
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { address: null, nightLightSync: true, language: 'auto', trayHintShown: false }
+export const DEFAULT_SETTINGS: AppSettings = { strips: [], groups: [], language: 'auto', trayHintShown: false }
 
-export const MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
+type Raw = Record<string, unknown>
 
-/** Keep only valid fields; anything broken falls back to the default. */
+const asRecord = (v: unknown): Raw => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Raw) : {})
+const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback)
+const name = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, MAX_NAME_LENGTH) : '')
+
+function sanitizeGroups(raw: unknown): GroupSetting[] {
+  const groups: GroupSetting[] = []
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const g = asRecord(item)
+    if (typeof g.id !== 'string' || !g.id || groups.some((x) => x.id === g.id)) continue
+    groups.push({
+      id: g.id,
+      name: name(g.name),
+      joined: bool(g.joined, true),
+      nightLight: bool(g.nightLight, false),
+      offWithPc: bool(g.offWithPc, true),
+    })
+  }
+  return groups
+}
+
+function sanitizeStrips(raw: unknown, groups: GroupSetting[]): StripSetting[] {
+  const strips: StripSetting[] = []
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const s = asRecord(item)
+    if (typeof s.address !== 'string' || !MAC_RE.test(s.address)) continue
+    const address = s.address.toUpperCase()
+    if (strips.some((x) => x.address === address)) continue
+    const group = typeof s.group === 'string' && groups.some((g) => g.id === s.group) ? s.group : null
+    strips.push({
+      address,
+      name: name(s.name),
+      group,
+      nightLight: bool(s.nightLight, false),
+      offWithPc: bool(s.offWithPc, true),
+      connected: bool(s.connected, true),
+    })
+  }
+  return strips
+}
+
+/** Keep only valid fields; anything broken falls back to the default or is dropped. */
 function sanitize(raw: unknown): AppSettings {
-  const v = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
+  const v = asRecord(raw)
+  const groups = sanitizeGroups(v.groups)
   return {
-    address: typeof v.address === 'string' && MAC_RE.test(v.address) ? v.address.toUpperCase() : null,
-    nightLightSync: typeof v.nightLightSync === 'boolean' ? v.nightLightSync : DEFAULT_SETTINGS.nightLightSync,
+    strips: sanitizeStrips(v.strips, groups),
+    groups,
     language: LANGUAGE_SETTINGS.includes(v.language as LanguageSetting)
       ? (v.language as LanguageSetting)
       : DEFAULT_SETTINGS.language,
@@ -30,16 +69,57 @@ function sanitize(raw: unknown): AppSettings {
 }
 
 /**
+ * MAC_ADDRESS from the repo's .env (KEY=value lines), or null. Only the
+ * first-format migration needs it: that version's service read it itself.
+ */
+export function readEnvAddress(file: string): string | null {
+  try {
+    const m = /^\s*MAC_ADDRESS\s*=\s*["']?([0-9A-Fa-f:]{17})["']?\s*$/m.exec(readFileSync(file, 'utf8'))
+    return m ? m[1].toUpperCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** The first version kept one `address` and one `nightLightSync` flag. */
+export function isFirstFormat(raw: unknown): boolean {
+  const v = asRecord(raw)
+  return !('strips' in v) && ('address' in v || 'nightLightSync' in v)
+}
+
+/**
+ * The first version's single strip becomes the first strip of the list,
+ * without a name, with Night Light as the old sync switch said, "turn off
+ * with the PC" on (it always was) and connected.
+ */
+export function migrateFirstFormat(raw: unknown, envAddress: string | null = null): AppSettings {
+  const v = asRecord(raw)
+  // address: null meant "the service takes MAC_ADDRESS from .env".
+  const remembered = typeof v.address === 'string' ? v.address : envAddress
+  const address = remembered && MAC_RE.test(remembered) ? remembered.toUpperCase() : null
+  const strips: StripSetting[] = address
+    ? [{ address, name: '', group: null, nightLight: bool(v.nightLightSync, true), offWithPc: true, connected: true }]
+    : []
+  return sanitize({ ...v, strips, groups: [] })
+}
+
+/**
  * The app's own settings, in settings.json under Electron's userData folder
- * (%APPDATA%\<app name>). The app, not the service, owns them: it passes
- * them to the service as command-line flags on every (re)start.
+ * (%APPDATA%\<app name>). The app, not the service, owns them: it sends the
+ * strips and groups to the service with `configure` after every (re)start.
  */
 export class SettingsStore {
   private _current: AppSettings = { ...DEFAULT_SETTINGS }
 
+  /**
+   * `envAddress`: MAC_ADDRESS from the repo's .env, read only when migrating
+   * a first-format file without an address (the first version's service
+   * fell back to it).
+   */
   constructor(
     private readonly file: string,
     private readonly log: (message: string) => void = () => {},
+    private readonly envAddress: () => string | null = () => null,
   ) {}
 
   get current(): AppSettings {
@@ -47,13 +127,24 @@ export class SettingsStore {
   }
 
   load(): AppSettings {
+    let raw: unknown
     try {
-      this._current = sanitize(JSON.parse(readFileSync(this.file, 'utf8')))
+      raw = JSON.parse(readFileSync(this.file, 'utf8'))
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.log(`settings file unreadable, using defaults: ${(e as Error).message}`)
       }
       this._current = { ...DEFAULT_SETTINGS }
+      return this._current
+    }
+
+    if (isFirstFormat(raw)) {
+      this.backUpFirstFormat()
+      this._current = migrateFirstFormat(raw, this.envAddress())
+      this.log(`settings migrated from the first format: ${this._current.strips.length} strip(s)`)
+      this.write()
+    } else {
+      this._current = sanitize(raw)
     }
     return this._current
   }
@@ -62,6 +153,16 @@ export class SettingsStore {
     this._current = sanitize({ ...this._current, ...patch })
     this.write()
     return this._current
+  }
+
+  /** settings.v1.json next to settings.json, once: to go back to the first version by hand. */
+  private backUpFirstFormat(): void {
+    const backup = join(dirname(this.file), 'settings.v1.json')
+    try {
+      if (!existsSync(backup)) copyFileSync(this.file, backup)
+    } catch (e) {
+      this.log(`could not back up the old settings: ${(e as Error).message}`)
+    }
   }
 
   /**

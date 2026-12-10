@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServiceStatus } from '@shared/api'
+import type { ServiceConfig } from '@shared/protocol'
 import { Supervisor } from './supervisor'
 import { FakeChild } from './testing/fakeChild'
 import { sampleState } from './testing/samples'
+
+const config: ServiceConfig = {
+  strips: [{ address: '12:34:56:78:9A:BC', group: null, night_light: true, off_with_pc: true, connected: true }],
+  groups: [],
+}
 
 function setup(options: { spawnThrows?: boolean } = {}) {
   const children: FakeChild[] = []
@@ -15,6 +21,7 @@ function setup(options: { spawnThrows?: boolean } = {}) {
       children.push(child)
       return child
     },
+    config: () => config,
     onStatus: (s) => statuses.push(s),
     onState,
     log: () => {},
@@ -39,27 +46,65 @@ describe('Supervisor start', () => {
     expect(supervisor.status.kind).toBe('ready')
   })
 
-  it('asks for the full state after ready', async () => {
+  it('sends the strips with configure after ready and takes its state', async () => {
     const { supervisor, current, onState } = setup()
     supervisor.start()
     current().ready()
-    const req = current().lastRequest('get_state')!
+    const req = current().lastRequest('configure')!
+    expect(req.params).toEqual(config)
     current().respond(req.id, sampleState())
     await flush()
     expect(onState).toHaveBeenCalledWith(sampleState())
     expect(supervisor.state).toEqual(sampleState())
   })
 
+  it('holds other requests until configure is answered', async () => {
+    const { supervisor, current } = setup()
+    supervisor.start()
+    current().ready()
+    const power = supervisor.request('power', { on: true, target: { all: true } })
+    await flush()
+    expect(current().lastRequest('power')).toBeUndefined()
+    current().respond(current().lastRequest('configure')!.id, sampleState())
+    await flush()
+    const req = current().lastRequest('power')!
+    current().respond(req.id, sampleState())
+    await expect(power).resolves.toEqual(sampleState())
+  })
+
+  it('configures again after every restart', async () => {
+    const { supervisor, current } = setup()
+    supervisor.start()
+    current().ready()
+    current().exit(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    current().ready()
+    expect(current().lastRequest('configure')!.params).toEqual(config)
+  })
+
+  it('reconfigure sends the current strips while ready', async () => {
+    const { supervisor, current } = setup()
+    supervisor.start()
+    supervisor.reconfigure() // not ready yet: nothing to send to
+    expect(current().lastRequest('configure')).toBeUndefined()
+    current().ready()
+    current().respond(current().lastRequest('configure')!.id, sampleState())
+    await flush()
+    supervisor.reconfigure()
+    await flush()
+    expect(current().requests.filter((r) => r.cmd === 'configure')).toHaveLength(2)
+  })
+
   it('rejects requests while starting', async () => {
     const { supervisor } = setup()
     supervisor.start()
-    await expect(supervisor.request('power', { on: true })).rejects.toMatchObject({ code: 'service_unavailable' })
+    await expect(supervisor.request('power', { on: true, target: { all: true } })).rejects.toMatchObject({ code: 'service_unavailable' })
   })
 
   it('marks a wrong protocol version as failed and never restarts', async () => {
     const { supervisor, children, current } = setup()
     supervisor.start()
-    current().ready(2)
+    current().ready(1)
     expect(supervisor.status).toMatchObject({ kind: 'failed' })
     expect(current().killed).toBe(true)
     await vi.advanceTimersByTimeAsync(120_000)

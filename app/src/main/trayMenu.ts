@@ -1,6 +1,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import type { ServiceStatus } from '@shared/api'
 import type { LedState } from '@shared/protocol'
+import { computeTabs, stripName, tabFlags, type StripsSettings } from '@shared/strips'
 import type { TrayText } from './trayText'
 
 export const APP_NAME = 'LED Strip'
@@ -8,26 +9,37 @@ export const APP_NAME = 'LED Strip'
 /** Everything the tray menu depends on. */
 export interface TrayView {
   serviceReady: boolean
-  connected: boolean
-  power: boolean | null
-  sync: boolean | null
+  /** At least one strip is connected, so "all on/off" can do something. */
+  anyConnected: boolean
+  /** At least one connected strip is on: the power item offers "off". */
+  anyOn: boolean
+  /** More than one strip: the power item says "all strips". */
+  several: boolean
+  /** Night Light of the only tab; null when there are several tabs (set them in the window). */
+  nightLight: boolean | null
   autostart: boolean
 }
 
 export interface TrayActions {
   openWindow(): void
+  /** All strips. */
   setPower(on: boolean): void
-  setSync(enabled: boolean): void
+  /** Night Light of the only tab. */
+  setNightLight(enabled: boolean): void
   setAutostart(enabled: boolean): void
   quit(): void
 }
 
-export function trayView(status: ServiceStatus, state: LedState | null, autostart: boolean): TrayView {
+export function trayView(status: ServiceStatus, state: LedState | null, strips: StripsSettings, autostart: boolean): TrayView {
+  const ready = status.kind === 'ready'
+  const connected = ready ? (state?.strips ?? []).filter((s) => s.connection === 'connected') : []
+  const tabs = computeTabs(strips)
   return {
-    serviceReady: status.kind === 'ready',
-    connected: status.kind === 'ready' && state?.connection === 'connected',
-    power: state?.power ?? null,
-    sync: state?.night_light.sync ?? null,
+    serviceReady: ready,
+    anyConnected: connected.length > 0,
+    anyOn: connected.some((s) => s.power === true),
+    several: strips.strips.length > 1,
+    nightLight: tabs.length === 1 ? (tabFlags(strips, tabs[0])?.nightLight ?? null) : null,
     autostart,
   }
 }
@@ -38,22 +50,24 @@ export function trayView(status: ServiceStatus, state: LedState | null, autostar
  * so the caller rebuilds it whenever the view or the language changes.
  */
 export function buildTrayMenu(t: TrayText, view: TrayView, actions: TrayActions): MenuItemConstructorOptions[] {
-  const on = view.power === true
+  const powerLabel = view.several ? (view.anyOn ? t.turnOffAll : t.turnOnAll) : view.anyOn ? t.turnOff : t.turnOn
+  const nightLight: MenuItemConstructorOptions[] =
+    view.nightLight === null
+      ? []
+      : [
+          {
+            label: t.nightLightSync,
+            type: 'checkbox',
+            checked: view.nightLight,
+            enabled: view.serviceReady,
+            click: () => actions.setNightLight(!view.nightLight),
+          },
+        ]
   return [
     { label: t.openWindow, click: () => actions.openWindow() },
     { type: 'separator' },
-    {
-      label: on ? t.turnOff : t.turnOn,
-      enabled: view.connected,
-      click: () => actions.setPower(!on),
-    },
-    {
-      label: t.nightLightSync,
-      type: 'checkbox',
-      checked: view.sync === true,
-      enabled: view.serviceReady && view.sync !== null,
-      click: () => actions.setSync(view.sync !== true),
-    },
+    { label: powerLabel, enabled: view.anyConnected, click: () => actions.setPower(!view.anyOn) },
+    ...nightLight,
     { type: 'separator' },
     {
       label: t.startWithWindows,
@@ -66,11 +80,25 @@ export function buildTrayMenu(t: TrayText, view: TrayView, actions: TrayActions)
 }
 
 /** "LED Strip — strip is on". Windows cuts tooltips at 127 characters. */
-export function trayTooltip(t: TrayText, status: ServiceStatus, state: LedState | null): string {
+export function trayTooltip(t: TrayText, status: ServiceStatus, state: LedState | null, strips: StripsSettings): string {
+  const all = state?.strips ?? []
   let what: string
   if (status.kind !== 'ready') what = t.tooltip.serviceDown
-  else if (state?.connection === 'no_device') what = t.tooltip.noDevice
-  else if (state?.connection !== 'connected') what = t.tooltip.connecting
-  else what = state.power ? t.tooltip.on : t.tooltip.off
+  else if (all.length === 0) what = t.tooltip.noDevice
+  else if (all.length === 1) {
+    const only = all[0]
+    if (only.connection === 'released') what = t.tooltip.released
+    else if (only.connection !== 'connected') what = t.tooltip.connecting
+    else what = only.power ? t.tooltip.on : t.tooltip.off
+  } else {
+    const connected = all.filter((s) => s.connection === 'connected')
+    const on = connected.filter((s) => s.power === true).length
+    what = connected.length === 0 ? t.tooltip.connecting : on > 0 ? t.tooltip.someOn(on, all.length) : t.tooltip.allOff
+    const unreachable = all.filter((s) => s.connection !== 'connected' && s.connection !== 'released')
+    if (connected.length > 0 && unreachable.length > 0) {
+      const names = unreachable.map((s) => stripName(strips, s.address, t.stripN)).join(', ')
+      what += `; ${t.tooltip.unreachable}: ${names}`
+    }
+  }
   return `${APP_NAME} — ${what}`.slice(0, 127)
 }

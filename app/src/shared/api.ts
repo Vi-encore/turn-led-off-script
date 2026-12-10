@@ -1,4 +1,5 @@
-import type { ErrorInfo, LedState, ScanResult } from './protocol'
+import type { ErrorInfo, LedState, ScanResult, Target } from './protocol'
+import type { StripsOp, StripsSettings } from './strips'
 
 /**
  * Why the service is being restarted, when the window can say it in words.
@@ -41,12 +42,17 @@ export type ServiceStatus =
 export interface LedApi {
   getState(): Promise<LedState | null>
   getServiceStatus(): Promise<ServiceStatus>
-  setPower(on: boolean): Promise<LedState>
-  setColor(r: number, g: number, b: number): Promise<LedState>
-  setBrightness(level: number): Promise<LedState>
+  setPower(target: Target, on: boolean): Promise<LedState>
+  setColor(target: Target, r: number, g: number, b: number): Promise<LedState>
+  setBrightness(target: Target, level: number): Promise<LedState>
+  /** Blink a strip three times, added or only found by a scan. */
+  identify(address: string): Promise<LedState>
   scan(seconds?: number): Promise<ScanResult[]>
-  setDevice(address: string | null): Promise<LedState>
-  setNightLightSync(enabled: boolean): Promise<LedState>
+  /** The strips and groups the app remembers (names, membership, checkboxes, connection switches). */
+  getStrips(): Promise<StripsSettings>
+  /** Change the strips or groups; saved, sent to the service, and announced with onStrips. */
+  changeStrips(op: StripsOp): Promise<StripsSettings>
+  onStrips(listener: (strips: StripsSettings) => void): () => void
   getLanguage(): Promise<LanguageInfo>
   setLanguage(setting: LanguageSetting): Promise<LanguageInfo>
   /** The language changed (in this or another window). */
@@ -78,9 +84,11 @@ export const Channels = {
   setPower: 'led:set-power',
   setColor: 'led:set-color',
   setBrightness: 'led:set-brightness',
+  identify: 'led:identify',
   scan: 'led:scan',
-  setDevice: 'led:set-device',
-  setNightLightSync: 'led:set-night-light-sync',
+  getStrips: 'led:get-strips',
+  changeStrips: 'led:change-strips',
+  strips: 'led:strips',
   getLanguage: 'app:get-language',
   setLanguage: 'app:set-language',
   language: 'app:language',

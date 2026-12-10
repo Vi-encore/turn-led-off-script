@@ -36,8 +36,8 @@ describe('ServiceClient handshake', () => {
 
   it('reports an unsupported protocol as fatal and stays unusable', async () => {
     const { client, child, handlers } = setup()
-    child.ready(2)
-    expect(handlers.onFatal).toHaveBeenCalledWith(expect.stringContaining('version 2'))
+    child.ready(1)
+    expect(handlers.onFatal).toHaveBeenCalledWith(expect.stringContaining('version 1'))
     expect(client.ready).toBe(false)
   })
 })
@@ -46,27 +46,27 @@ describe('ServiceClient requests', () => {
   it('writes one JSON line per request with params', () => {
     const { client, child } = setup()
     child.ready()
-    void client.request('power', { on: true })
-    expect(child.written).toEqual(['{"id":1,"cmd":"power","params":{"on":true}}\n'])
+    void client.request('power', { on: true, target: { all: true } })
+    expect(child.written).toEqual(['{"id":1,"cmd":"power","params":{"on":true,"target":{"all":true}}}\n'])
   })
 
   it('matches out-of-order responses by id', async () => {
     const { client, child } = setup()
     child.ready()
     const scan = client.request('scan', { seconds: 5 })
-    const power = client.request('power', { on: true })
+    const power = client.request('power', { on: true, target: { all: true } })
     const powerId = child.lastRequest('power')!.id
     const scanId = child.lastRequest('scan')!.id
-    child.respond(powerId, sampleState({ power: true }))
+    child.respond(powerId, sampleState({ strips: [] }))
     child.respond(scanId, [])
-    await expect(power).resolves.toMatchObject({ power: true })
+    await expect(power).resolves.toMatchObject({ strips: [] })
     await expect(scan).resolves.toEqual([])
   })
 
   it('turns an error response into a ServiceError with the code', async () => {
     const { client, child } = setup()
     child.ready()
-    const p = client.request('power', { on: true })
+    const p = client.request('power', { on: true, target: { all: true } })
     child.fail(child.lastRequest()!.id, 'not_connected', 'Strip is not connected')
     const err = await p.catch((e) => e)
     expect(err).toBeInstanceOf(ServiceError)
@@ -76,7 +76,7 @@ describe('ServiceClient requests', () => {
   it('times out and ignores the late response', async () => {
     const { client, child, handlers } = setup()
     child.ready()
-    const p = client.request('power', { on: true }, 20_000)
+    const p = client.request('power', { on: true, target: { all: true } }, 20_000)
     const assertion = expect(p).rejects.toMatchObject({ code: 'timeout' })
     vi.advanceTimersByTime(20_000)
     await assertion
@@ -107,8 +107,8 @@ describe('ServiceClient output handling', () => {
   it('forwards state events', () => {
     const { child, handlers } = setup()
     child.ready()
-    child.send({ event: 'state', data: sampleState({ power: false }) })
-    expect(handlers.onState).toHaveBeenCalledWith(expect.objectContaining({ power: false }))
+    child.send({ event: 'state', data: sampleState({ strips: [] }) })
+    expect(handlers.onState).toHaveBeenCalledWith(expect.objectContaining({ strips: [] }))
   })
 
   it('logs and skips garbage lines, then keeps working', () => {

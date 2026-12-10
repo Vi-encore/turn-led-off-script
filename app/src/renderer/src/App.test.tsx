@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
-import { installFakeLed, ledError, sampleState } from './testing/fakeLed'
+import { installFakeLed, ledError, SAMPLE_ADDRESS, sampleState } from './testing/fakeLed'
 
 afterEach(() => {
   cleanup()
@@ -58,45 +58,43 @@ describe('App', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('toggles Night Light sync', async () => {
+  it('sends commands to the shown strip', async () => {
     const fake = await renderApp()
     await act(async () => {
-      fireEvent.click(screen.getByRole('switch', { name: 'Синхронізація з нічником' }))
+      fireEvent.click(screen.getByRole('switch', { name: 'Живлення' }))
     })
-    expect(fake.led.setNightLightSync).toHaveBeenCalledWith(false)
+    expect(fake.led.setPower).toHaveBeenCalledWith({ strip: SAMPLE_ADDRESS }, true)
   })
 
-  it('scans, lists likely strips first and chooses one', async () => {
-    const fake = await renderApp({ state: sampleState({ connection: 'no_device', address: null }) })
-    fake.led.scan.mockResolvedValueOnce([
-      { address: '11:11:11:11:11:11', name: 'Headphones', rssi: -40, likely_strip: false },
-      { address: '12:34:56:78:9A:BC', name: 'ELK-BLEDDM', rssi: -70, likely_strip: true },
-    ] as never)
+  it('toggles Night Light for the shown strip', async () => {
+    const fake = await renderApp()
+    const toggle = screen.getByRole('switch', { name: 'Синхронізація з нічником' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Знайти стрічку' }))
+      fireEvent.click(toggle)
     })
-    const items = screen.getAllByRole('listitem')
-    expect(items[0].textContent).toContain('ELK-BLEDDM')
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Вибрати ELK-BLEDDM' }))
-    })
-    expect(fake.led.setDevice).toHaveBeenCalledWith('12:34:56:78:9A:BC')
+    expect(fake.led.changeStrips).toHaveBeenCalledWith({ op: 'setStripFlags', address: SAMPLE_ADDRESS, nightLight: false })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 
-  it('says when a scan finds nothing', async () => {
+  it('says no strip is added and offers to add one', async () => {
+    await renderApp({ strips: { strips: [], groups: [] }, state: sampleState({}, { strips: [] }) })
+    expect(screen.getByText('Стрічку не додано')).toBeTruthy()
+    expect((screen.getByRole('switch', { name: 'Живлення' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Ще немає жодної стрічки.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Додати стрічку' })).toBeTruthy()
+  })
+
+  it('shows no tabs for a single strip', async () => {
     await renderApp()
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Знайти стрічку' }))
-    })
-    expect(screen.getByText(/Нічого не знайдено/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Шукати знову' })).toBeTruthy()
+    expect(screen.queryByRole('tablist')).toBeNull()
   })
 
   it('starts in the language the main process resolved', async () => {
     await renderApp({ language: 'en' })
     expect(screen.getByText('Connected')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Power' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Find the strip' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Add strip' })).toBeTruthy()
     expect(document.documentElement.lang).toBe('en')
   })
 

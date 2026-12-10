@@ -9,15 +9,15 @@ Recommended reading order: [The big picture](#1-the-big-picture) → `bledom.py`
 ## 1. The big picture
 
 ```
-            stdin (JSON lines)                         Bluetooth LE
- Electron ─────────────────────▶ ┌──────────────┐     ┌───────────────┐
- or you in  ◀───────────────────  │   Service    │────▶│ LedConnection │────▶ strip
- a terminal  stdout (JSON lines)  │   (app.py)   │     │   (led.py)    │
-                                  └──────▲───────┘     └───────────────┘
-                                         │
-                      ┌──────────────────┼───────────────────┐
-                      │                  │                   │
-              NightLightWatcher     PowerEvents          StateStore
+            stdin (JSON lines)                                          Bluetooth LE
+ Electron ─────────────────────▶ ┌──────────────┐   ┌──────────────┐   ┌───────────────┐
+ or you in  ◀───────────────────  │   Service    │──▶│    Strips    │──▶│ LedConnection │──▶ strip 1
+ a terminal  stdout (JSON lines)  │   (app.py)   │   │ (strips.py)  │   │   (led.py)    │
+                                  └──────▲───────┘   │ groups, flags│   ├───────────────┤
+                                         │           └──────────────┘   │ LedConnection │──▶ strip 2
+                      ┌──────────────────┼───────────────────┐          └───────────────┘
+                      │                  │                   │            one shared
+              NightLightWatcher     PowerEvents          StateStore       connect lock
               (registry thread)   (hidden window)      (state.json)
 ```
 
@@ -65,6 +65,30 @@ One JSON object per line, in both directions:
 // service -> client (event, unsolicited, no id)
 {"event": "state", "data": { ...state... }}
 ```
+
+### Protocol version 2: strips, groups and targets
+
+The `ready` event carries the protocol version. Version 2 came with several strips; the app refuses any other version, because the two are always released together.
+
+The app owns the list of strips and groups and sends all of it with `configure`, right after `ready` and after every change the user makes:
+
+```jsonc
+{"id": 1, "cmd": "configure", "params": {
+  "strips": [{"address": "12:34:56:78:9A:BC", "group": "desk", "night_light": false, "off_with_pc": true, "connected": true},
+             {"address": "A1:B2:C3:D4:E5:F6", "group": "desk", "connected": true},
+             {"address": "C3:D4:E5:F6:A1:B2", "group": null, "night_light": true}],
+  "groups": [{"id": "desk", "joined": true, "night_light": true, "off_with_pc": true}]}}
+```
+
+Power, color and brightness need a `target`: `{"strip": "<address>"}`, `{"group": "<id>"}` (only while the group is joined), or for power also `{"all": true}`:
+
+```jsonc
+{"id": 2, "cmd": "set_color", "params": {"r": 255, "g": 0, "b": 0, "target": {"group": "desk"}}}
+{"id": 3, "cmd": "power", "params": {"on": false, "target": {"all": true}}}
+{"id": 4, "cmd": "identify", "params": {"address": "A1:B2:C3:D4:E5:F6"}}   // blink three times
+```
+
+The `state` (in events and in every response) lists every strip with its connection, power, color, brightness and group, every group with `joined`, its members, how many are connected, its power (`on`/`off`/`partial`) and its color and brightness (`mixed` when the members differ), and `night_light.active`. The service computes the group summary, so the window and the tray do not repeat that logic.
 
 ### Why stdin/stdout and not an HTTP server?
 
@@ -148,11 +172,29 @@ If the strip is not connected, a request waits up to 15 s and then fails with `n
 
 BLEDOM controllers never tell you their state, so `power`, `color` and `brightness` mean "what we last successfully sent". If someone changes the color from the phone app, the service will not know. That limitation is inherent to the hardware.
 
+### 4.5 Several strips: taking turns, releasing, blinking
+
+There is one `LedConnection` per strip, each with its own two tasks, so a strip that is reconnecting never delays a command to a strip that is connected.
+
+**Connection attempts take turns.** All connections share one `asyncio.Semaphore(1)` around `connect()`. The PC has one Bluetooth adapter, and the Realtek combo adapter often fails both attempts when two scans or connects overlap. Writes do not take the lock: they are short, and a connected strip should answer at once.
+
+**Releasing.** `set_released(True)` is the "connected" switch turned off: the connection is dropped, the connection task stops retrying, pending commands fail, and new ones fail at once with `not_connected`. The state becomes `released`, so the UI can tell "you let go of it" from "it is out of range". Nothing is sent to the strip, so it keeps shining and a phone can connect to it meanwhile.
+
+**Blinking.** `identify()` turns a connected strip off and on three times (on and off if it was off) and ends in the state it had. A strip that is not configured yet, from the "add strip" scan, is blinked by `blink_unconfigured()`, which connects only for the blink (taking a turn of the same lock) and disconnects, so a neighbor's strip is left alone.
+
 ---
 
 ## 5. `state_store.py`: remembering color and brightness
 
-Last color and brightness are saved to `%LOCALAPPDATA%\LedStrip\state.json` and re-applied every time the strip turns on.
+Last color and brightness of every strip are saved to `%LOCALAPPDATA%\LedStrip\state.json` and re-applied every time that strip turns on:
+
+```json
+{"strips": {"12:34:56:78:9A:BC": {"color": [255, 140, 60], "brightness": 60}}}
+```
+
+Each `LedConnection` gets a small `StripMemory` object with `color`, `brightness` and `update()`, and never sees the file. A group color is written to each member's entry; there is no entry for a group, so when a strip leaves its group it simply keeps its own color.
+
+**The first format.** Version 1 stored one color and brightness at the top level, without an address. That entry is given to the first strip that asks for its memory, which is the first strip in the configuration, and the file is rewritten in the new format. A removed strip's entry is deleted on the next save.
 
 **Why in the service and not in Electron's settings?** Night Light and wake-from-sleep turn the strip on with no UI involved, and the service must also work without Electron. The data belongs next to the code that uses it.
 
@@ -174,11 +216,21 @@ The Service is glue. It owns the components, turns request lines into method cal
 
 **Exactly one response per request.** `_handle` has a single `try` with an `except` for every kind of failure, mapping each to an error code, plus a final catch-all that logs the traceback and answers `internal_error`. The client can rely on getting an answer for every request it sends.
 
-**Night Light logic lives here, not in the watcher.** The watcher only reports "the state is now X". The Service decides what to do with it: always emit an event (the UI wants to show the state even when sync is off), and move the strip only on a *transition* while sync is enabled. Startup is a deliberate exception, and it only ever turns the strip **on**: if sync is enabled and Night Light is already active, the strip is turned on. The legacy `main.py` did nothing at startup, which was fine while the strip stayed lit through a shutdown; now that the service turns it off on every shutdown, a PC started in the evening would otherwise stay dark until the next evening. Never turning it *off* at startup means a strip you switched on with the remote stays on. This startup power-on waits up to 120 seconds (instead of the usual 15) because Bluetooth is often slow right after Windows boots, and a timeout would silently withdraw the request.
+**Night Light logic lives here, not in the watcher.** The watcher only reports "the state is now X". The Service decides what to do with it: always emit an event (the UI wants to show the state even when nothing follows it), and move strips only on a *transition*, and only the strips with Night Light checked (`Strips.with_flag("night_light")`: from the group if the strip has one, never released strips). Startup is a deliberate exception, and it only ever turns strips **on**: if Night Light is already active, the checked strips are turned on. The legacy `main.py` did nothing at startup, which was fine while the strip stayed lit through a shutdown; now that the service turns it off on every shutdown, a PC started in the evening would otherwise stay dark until the next evening. Never turning it *off* at startup means a strip you switched on with the remote stays on. This startup power-on waits up to 120 seconds (instead of the usual 15) because Bluetooth is often slow right after Windows boots, and a timeout would silently withdraw the request.
 
-**Wake from sleep.** The strip was turned off when the PC went to sleep, but Night Light did not change, so no transition fires. `on_resume` therefore checks explicitly: sync on and Night Light active → turn the strip on. Like the startup power-on, it waits up to 120 s for the connection. The first version used the regular 15 s, and the hardware check caught it: Bluetooth needed ~20 s after waking, so the request was withdrawn five seconds before the strip connected and the strip stayed dark.
+**Wake from sleep.** Strips were turned off when the PC went to sleep, but Night Light did not change, so no transition fires. `on_resume` therefore checks explicitly: Night Light active → turn on the strips that have both Night Light and "turn off with the PC" checked, i.e. exactly those that were turned off for sleep. Like the startup power-on, it waits up to 120 s for the connection. The first version used the regular 15 s, and the hardware check caught it: Bluetooth needed ~20 s after waking, so the request was withdrawn five seconds before the strip connected and the strip stayed dark.
+
+**Shutdown and sleep.** `power_off_for_system` turns off every strip with "turn off with the PC" checked, all in parallel: Windows gives the service well under a second of Bluetooth time, and several strips one after another would not fit.
+
+**Commands for a group.** `_each` runs the command on every target strip at once. It succeeds if at least one strip did it (the state shows which ones did) and fails with the first error only if all of them failed, so one unplugged strip does not make the whole group look broken.
 
 **Finishing a shutdown power-off.** During PC shutdown, Electron may close the service's stdin while the power-off is still running. `close()` waits for that in-flight power-off (up to 4 s) before disconnecting.
+
+### `strips.py`: the registry
+
+`Strips` holds the configuration and one `LedConnection` per strip. `parse_config` validates a whole `configure` request before anything changes, so a bad request (an unknown group, a duplicate address) leaves the previous configuration in place. `configure()` then applies only the difference: removed strips are disconnected and forgotten, new strips get a connection, and an unchanged strip keeps its connection. Without that, every rename in the app would reconnect every strip.
+
+`resolve(target)` turns a target into connections. Released strips are left out of a group or "all" (they would only fail), but a single released strip is returned, so the client gets a clear `not_connected`. `effective(address)` gives a strip's Night Light and "turn off with the PC": its group's if it has one, its own otherwise. A split group keeps applying them, so the evening behavior does not depend on whether you split the group for a while.
 
 ### Connecting without a scan (`direct_client.py`)
 
@@ -201,7 +253,7 @@ When the Electron app starts the service, `python.exe` is a console program with
 - **stdout is reserved for the protocol.** At startup the real stdout is handed to `LineWriter`, and `sys.stdout` is pointed at stderr. A stray `print()` anywhere, in our code or in a library, would otherwise inject non-JSON into the stream and break Electron's parser.
 - **stderr is forced to UTF-8.** Through a pipe, Windows defaults to the legacy code page and Ukrainian log lines would arrive as garbage.
 - **Standalone mode.** Normally end-of-file on stdin means "the client is gone, exit". Under `pythonw` there is no stdin at all, so the service treats that as standalone mode and keeps running. `--standalone` forces the same behavior from a console.
-- **`--no-night-light-sync`.** Sync must be off from the very first moment, not after the client sends `set_night_light_sync`: `start()` would already have turned the strip on if Night Light is active. The service keeps no memory of this setting itself; the Electron app owns it and passes the flag.
+- **Nothing happens before `configure`.** The service connects to no strip and turns nothing on until the first `configure`: a strip the user released or unchecked for Night Light must not be touched at startup, even for a moment. Started from a terminal, nobody sends `configure`; after 2 seconds the service uses the strip from `--address` or `.env` with Night Light and "turn off with the PC" checked, like the first version did.
 - **`os._exit(0)` at the very end.** After a `shutdown` command, the stdin reader thread may still be blocked in `readline()`. Python's normal exit would then crash while trying to lock stdin. Once all cleanup is done, exiting directly is safe and avoids that.
 
 ---
@@ -249,8 +301,10 @@ Task Scheduler's shutdown trigger fires on an event-log entry written during ste
 | --- | --- |
 | `test_bledom.py` | exact bytes and validation |
 | `test_protocol.py` | parsing, error cases, no interleaved lines under 8 threads |
-| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence |
-| `test_app.py` | every command and error code, Night Light transitions, wake, shutdown |
+| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence, release, connect lock, blinking |
+| `test_state_store.py` | per-strip memory, the first format, removed strips, corrupted files |
+| `test_strips.py` | configuration validation, applying only the difference, targets, effective flags, group summary |
+| `test_app.py` | every command and error code, configure and targets, Night Light per group, wake, shutdown |
 | `test_night_light.py` | blob parsing, watcher reports only changes, a real registry read never raises |
 | `test_discovery.py` | strip flagging and sorting |
 

@@ -10,6 +10,10 @@ Two background tasks do all the work:
 Callers never touch the Bluetooth client directly. They call set_power /
 set_color / set_brightness, which put the value into `_pending` and wait
 until the writer has actually written it.
+
+Several LedConnections (one per strip) share one `connect_lock`: the PC has a
+single Bluetooth adapter, and two scans or connects at the same time often
+both fail on it. Writes to strips that are already connected do not wait.
 """
 
 import asyncio
@@ -21,7 +25,7 @@ from typing import Any, Callable
 from .direct_client import DirectFirstClient
 
 from . import bledom
-from .state_store import StateStore
+from .state_store import StripMemory
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +53,7 @@ class LedConnection:
     def __init__(
         self,
         address: str | None,
-        store: StateStore,
+        store: StripMemory,
         on_change: Callable[[], None] = lambda: None,
         *,
         client_factory: Callable[..., Any] = DirectFirstClient,
@@ -59,6 +63,8 @@ class LedConnection:
         write_interval: float = 0.05,
         startup_retry_delay: float = 1.0,
         startup_window: float = 120.0,
+        connect_lock: asyncio.Semaphore | None = None,
+        blink_interval: float = 0.4,
     ):
         self.address = address
         self.store = store
@@ -78,6 +84,12 @@ class LedConnection:
         self._startup_retry_delay = startup_retry_delay
         self._startup_window = startup_window
         self._ever_connected = False
+        self._connect_lock = connect_lock
+        self._blink_interval = blink_interval
+        # Released by the user ("connected" switch off): no connection, no
+        # reconnecting, commands fail at once. The strip keeps its state, so a
+        # phone can connect to it meanwhile.
+        self.released = False
 
         # The controller never reports its state, so this is "what we last sent".
         self.power: bool | None = None
@@ -114,7 +126,7 @@ class LedConnection:
     def _set_connection(self, value: str) -> None:
         if self.connection != value:
             self.connection = value
-            log.info("Стан з'єднання: %s", value)
+            log.info("Стан з'єднання %s: %s", self.address, value)
             self.on_change()
 
     # -------------------------------------------------------------- lifecycle
@@ -140,13 +152,24 @@ class LedConnection:
         self._pending.clear()
         await self.store.flush()
 
-    async def set_address(self, address: str | None) -> None:
-        self.address = address
-        self._fail_pending(NoDeviceError("стрічку змінено") if address is None else None)
-        self._lost.set()
+    def set_released(self, released: bool) -> None:
+        """Let go of the strip (True) or start connecting to it again (False)."""
+        if released == self.released:
+            return
+        self.released = released
+        if released:
+            log.info("Стрічку %s відпущено вручну", self.address)
+            self._fail_pending(NotConnectedError("стрічку відключено вручну"))
+            self._lost.set()
+        else:
+            log.info("Стрічку %s знову підключаю", self.address)
         self._retry_now.set()
-        if address is None:
-            self._set_connection("no_device")
+        self._set_connection(self._idle_state())
+
+    def _idle_state(self) -> str:
+        if self.address is None:
+            return "no_device"
+        return "released" if self.released else "disconnected"
 
     def retry_now(self) -> None:
         """Skip the current backoff delay, but keep a working connection."""
@@ -175,9 +198,26 @@ class LedConnection:
         bledom.brightness(level)
         await self._submit("brightness", level, timeout)
 
+    async def identify(self) -> None:
+        """Blink three times so the user can see which strip this is.
+
+        Ends in the power state the strip had: a strip that was off goes
+        on/off three times, anything else (on, or unknown) goes off/on.
+        """
+        if self.connection != "connected":
+            raise NotConnectedError("стрічка не підключена")
+        was_off = self.power is False
+        for _ in range(3):
+            await self.set_power(was_off)
+            await asyncio.sleep(self._blink_interval)
+            await self.set_power(not was_off)
+            await asyncio.sleep(self._blink_interval)
+
     async def _submit(self, kind: str, value: Any, timeout: float | None) -> None:
         if self.address is None:
             raise NoDeviceError("адресу стрічки не задано")
+        if self.released:
+            raise NotConnectedError("стрічку відключено вручну")
 
         fut = asyncio.get_running_loop().create_future()
         # We wait on a shield of fut, so if our waiter is cancelled (service
@@ -289,7 +329,7 @@ class LedConnection:
         delay = self._min_delay
         loop_started = time.monotonic()
         while True:
-            if self.address is None:
+            if self.address is None or self.released:
                 self._retry_now.clear()
                 await self._retry_now.wait()
                 continue
@@ -304,7 +344,11 @@ class LedConnection:
             )
             attempt_started = time.monotonic()
             try:
-                await client.connect()
+                if self._connect_lock is None:
+                    await client.connect()
+                else:
+                    async with self._connect_lock:
+                        await client.connect()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - bleak raises many kinds of errors here
@@ -318,15 +362,15 @@ class LedConnection:
                     e or type(e).__name__,
                     wait,
                 )
-                self._set_connection("disconnected")
+                self._set_connection(self._idle_state())
                 await self._sleep_or_retry(wait)
                 if not starting:
                     delay = min(delay * 2, self._max_delay)
                 continue
 
-            if self._lost.is_set() or address != self.address:
-                # The address changed or a reconnect was requested while we
-                # were connecting; throw this client away and start over.
+            if self._lost.is_set() or self.released:
+                # Released, or a reconnect was requested, while we were
+                # connecting; throw this client away and start over.
                 self._client = client
                 await self._drop_client()
                 continue
@@ -342,8 +386,7 @@ class LedConnection:
 
             await self._lost.wait()
             await self._drop_client()
-            if self.address is not None:
-                self._set_connection("disconnected")
+            self._set_connection(self._idle_state())
 
     def _on_disconnected(self, client) -> None:
         # bleak calls this on the event loop when the strip goes away.
@@ -368,3 +411,42 @@ class LedConnection:
         except asyncio.TimeoutError:
             pass
         self._retry_now.clear()
+
+
+async def blink_unconfigured(
+    address: str,
+    *,
+    client_factory: Callable[..., Any] = DirectFirstClient,
+    connect_lock: asyncio.Semaphore | None = None,
+    timeout: float = 15.0,
+    interval: float = 0.4,
+) -> None:
+    """Blink a strip that is not configured yet (the "add strip" dialog).
+
+    Connects only for the blink and disconnects afterwards, so a strip that
+    turns out to be a neighbor's is left alone. Its power state is unknown,
+    so it ends on. Takes a turn of the shared connect lock, like every
+    connection attempt, so it never collides with a strip reconnecting.
+    """
+    client = client_factory(address, timeout=timeout)
+    try:
+        try:
+            if connect_lock is None:
+                await asyncio.wait_for(client.connect(), timeout)
+            else:
+                async with connect_lock:
+                    await asyncio.wait_for(client.connect(), timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - timeout or any bleak error means "could not reach it"
+            log.warning("Не вдалося підключитися до %s, щоб блимнути: %s", address, e or type(e).__name__)
+            raise NotConnectedError("стрічка не відповідає") from None
+        log.info("Блимаю стрічкою %s", address)
+        for on in (False, True) * 3:
+            await client.write_gatt_char(bledom.CHARACTERISTIC_UUID, bledom.power(on), response=False)
+            await asyncio.sleep(interval)
+    finally:
+        try:
+            await client.disconnect()
+        except Exception as e:  # noqa: BLE001 - we are letting go anyway
+            log.debug("Помилка під час відключення: %s", e)

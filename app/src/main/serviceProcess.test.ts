@@ -6,18 +6,9 @@ import { Supervisor } from './supervisor'
 import { resolvePython, serviceArgs, spawnService } from './serviceProcess'
 
 describe('serviceArgs', () => {
-  it('passes nothing extra by default, so .env still works', () => {
-    expect(serviceArgs({ address: null, nightLightSync: true, language: 'auto', trayHintShown: false })).toEqual(['-m', 'service'])
-  })
-
-  it('passes the address and the sync flag', () => {
-    expect(serviceArgs({ address: '12:34:56:78:9A:BC', nightLightSync: false, language: 'auto', trayHintShown: false })).toEqual([
-      '-m',
-      'service',
-      '--address',
-      '12:34:56:78:9A:BC',
-      '--no-night-light-sync',
-    ])
+  it('passes no strip: the app sends its strips with configure', () => {
+    expect(serviceArgs()).toEqual(['-m', 'service'])
+    expect(serviceArgs(['--no-power-events'])).toEqual(['-m', 'service', '--no-power-events'])
   })
 })
 
@@ -29,7 +20,7 @@ describe('resolvePython', () => {
 
   it('throws a readable error when python is missing', () => {
     expect(() =>
-      spawnService({ repoRoot: '.', python: 'Z:\\nope\\python.exe', settings: { address: null, nightLightSync: true, language: 'auto', trayHintShown: false } }),
+      spawnService({ repoRoot: '.', python: 'Z:\\nope\\python.exe' }),
     ).toThrow(/Python not found at/)
   })
 })
@@ -40,7 +31,7 @@ const repoRoot = resolve(import.meta.dirname, '../../..')
 const python = resolvePython(repoRoot)
 
 describe.skipIf(!existsSync(python))('real service', () => {
-  it('starts, answers get_state and shuts down cleanly', async () => {
+  it('starts, takes the configuration, answers get_state and shuts down cleanly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'led-int-'))
     let exitedProcess: { exitCode: number | null } | null = null
     const supervisor = new Supervisor({
@@ -48,12 +39,15 @@ describe.skipIf(!existsSync(python))('real service', () => {
         const child = spawnService({
           repoRoot,
           python,
-          settings: { address: '00:11:22:33:44:55', nightLightSync: false, language: 'auto', trayHintShown: false },
           extraArgs: ['--no-power-events', '--data-dir', dir, '--log-dir', dir],
         })
         exitedProcess = child as unknown as { exitCode: number | null }
         return child
       },
+      config: () => ({
+        strips: [{ address: '00:11:22:33:44:55', group: null, night_light: false, off_with_pc: true, connected: false }],
+        groups: [],
+      }),
       onStatus: () => {},
       onState: () => {},
       log: () => {},
@@ -64,9 +58,11 @@ describe.skipIf(!existsSync(python))('real service', () => {
       while (supervisor.status.kind !== 'ready' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
       expect(supervisor.status.kind).toBe('ready')
 
+      // Released, so nothing touches Bluetooth during the test.
       const state = await supervisor.request('get_state')
-      expect(state.address).toBe('00:11:22:33:44:55')
-      expect(state.night_light.sync).toBe(false)
+      expect(state.strips).toEqual([
+        { address: '00:11:22:33:44:55', connection: 'released', power: null, color: null, brightness: null, group: null },
+      ])
 
       await supervisor.stop()
       expect(exitedProcess!.exitCode).toBe(0)

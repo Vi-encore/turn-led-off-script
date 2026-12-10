@@ -4,11 +4,12 @@ import { join, resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { Channels, type Language } from '@shared/api'
 import { Autostart, startedHidden } from './autostart'
-import { registerIpc, setNightLightSync } from './ipc'
+import { changeStrips, registerIpc } from './ipc'
 import { resolveLanguage } from './language'
 import { createFileLog } from './logger'
 import { resolvePython, spawnService } from './serviceProcess'
-import { SettingsStore } from './settings'
+import { readEnvAddress, SettingsStore } from './settings'
+import { computeTabs, toServiceConfig, type StripsSettings } from '@shared/strips'
 import { Supervisor } from './supervisor'
 import { POPUP_SIZE, TrayController } from './tray'
 import { TRAY_TEXT } from './trayText'
@@ -164,7 +165,7 @@ function createPopup(): BrowserWindow {
 }
 
 function startService(): void {
-  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log)
+  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log, () => readEnvAddress(join(repoRoot, '.env')))
   settings.load()
   autostart = new Autostart({
     app,
@@ -191,7 +192,9 @@ function startService(): void {
     .catch((e) => log(`autostart: ${(e as Error).message}`))
   supervisor = new Supervisor({
     // Called on every (re)start, so a restart picks up the latest settings.
-    spawn: () => spawnService({ repoRoot, python, settings: settings.current }),
+    spawn: () => spawnService({ repoRoot, python }),
+    // Read on every ready, so a restarted service gets the latest strips.
+    config: () => toServiceConfig(settings.current),
     onStatus: (status) => {
       log(`service status: ${JSON.stringify(status)}`)
       broadcast(Channels.serviceStatus, status)
@@ -215,10 +218,29 @@ function startService(): void {
       broadcast(Channels.language, info)
       tray?.refresh()
     },
+    onStripsChanged,
   })
   log(`starting service: ${python} (settings ${JSON.stringify(settings.current)})`)
   log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
   supervisor.start()
+}
+
+function onStripsChanged(strips: StripsSettings): void {
+  broadcast(Channels.strips, strips)
+  tray?.refresh()
+}
+
+/** The tray's Night Light checkbox: only shown with a single tab, so it sets that tab. */
+function setOnlyTabNightLight(enabled: boolean): void {
+  const tabs = computeTabs(settings.current)
+  if (tabs.length !== 1) return
+  const tab = tabs[0]
+  changeStrips(
+    { settings, supervisor, onStripsChanged },
+    tab.kind === 'group'
+      ? { op: 'setGroupFlags', id: tab.id, nightLight: enabled }
+      : { op: 'setStripFlags', address: tab.address, nightLight: enabled },
+  )
 }
 
 function createTray(): void {
@@ -228,12 +250,19 @@ function createTray(): void {
     status: () => supervisor.status,
     state: () => supervisor.state,
     autostart: () => autostart.enabled,
+    strips: () => settings.current,
     createPopup,
     log,
     actions: {
       openWindow: showMainWindow,
-      setPower: (on) => void supervisor.request('power', { on }).catch(report('power')),
-      setSync: (enabled) => void setNightLightSync(supervisor, settings, enabled).catch(report('sync')),
+      setPower: (on) => void supervisor.request('power', { on, target: { all: true } }).catch(report('power')),
+      setNightLight: (enabled) => {
+        try {
+          setOnlyTabNightLight(enabled)
+        } catch (e) {
+          report('night light')(e)
+        }
+      },
       setAutostart: (enabled) =>
         void autostart
           .set(enabled)

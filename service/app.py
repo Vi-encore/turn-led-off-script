@@ -1,8 +1,8 @@
 """The Service: wires the components together and speaks the protocol.
 
-It owns the strip connection, the Night Light watcher and the power-events
-window, turns incoming request lines into method calls and pushes `state`
-events to the client whenever something changes.
+It owns the strips (see strips.py), the Night Light watcher and the
+power-events window, turns incoming request lines into method calls and
+pushes `state` events to the client whenever something changes.
 
 Everything here runs on the asyncio loop. Background threads (stdin reader,
 Night Light watcher, power-events window) hand their work over with
@@ -12,18 +12,17 @@ never has to think about locks.
 
 import asyncio
 import logging
-import re
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from bleak.exc import BleakBluetoothNotAvailableError
 
 from . import bledom, discovery, protocol
-from .led import LedConnection, NoDeviceError, NotConnectedError
+from .led import LedConnection, NoDeviceError, NotConnectedError, blink_unconfigured
 from .protocol import ErrorCode, ProtocolError
+from .strips import MAC_RE, GroupConfig, StripConfig, Strips, parse_config
 
 log = logging.getLogger(__name__)
 
-MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SYSTEM_POWER_OFF_TIMEOUT = 4.0
 # Bluetooth is often slow right after Windows boots or wakes from sleep (20+ s
 # seen on the real PC); the usual 15 s would withdraw the request before the
@@ -35,49 +34,78 @@ class Service:
     def __init__(
         self,
         writer: protocol.LineWriter,
-        led: LedConnection,
+        strips: Strips,
         *,
         night_light=None,
         scan: Callable = discovery.scan,
-        sync_enabled: bool = True,
+        blink: Callable[[str], Awaitable[None]] = blink_unconfigured,
+        implicit_config: tuple[list[StripConfig], list[GroupConfig]] | None = None,
+        configure_grace: float = 2.0,
     ):
         self.writer = writer
-        self.led = led
+        self.strips = strips
         self.night_light = night_light
         self.scan = scan
-        self.sync_enabled = sync_enabled
+        self.blink = blink
+        # Used only if no client sends `configure` (the service was started
+        # from a terminal): the strip from --address / .env.
+        self.implicit_config = implicit_config or ([], [])
+        self.configure_grace = configure_grace
+        self.configured = False
         self.night_active: bool | None = None
 
-        led.on_change = self.emit_state
+        strips.on_change = self.emit_state
         self._stopped = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._system_power_off: asyncio.Task | None = None
         self._commands = {
             "get_state": self.cmd_get_state,
+            "configure": self.cmd_configure,
             "power": self.cmd_power,
             "set_color": self.cmd_set_color,
             "set_brightness": self.cmd_set_brightness,
+            "identify": self.cmd_identify,
             "scan": self.cmd_scan,
-            "set_device": self.cmd_set_device,
-            "set_night_light_sync": self.cmd_set_night_light_sync,
             "shutdown": self.cmd_shutdown,
         }
 
     # ------------------------------------------------------------- lifecycle
 
     def start(self) -> None:
-        self.led.start()
         if self.night_light is not None:
             self.night_light.start()
             self.night_active = self.night_light.current
         self.writer.write(protocol.event("ready", {"protocol": protocol.PROTOCOL_VERSION}))
         self.emit_state()
-        # Startup only ever turns the strip ON (spec: "startup behavior"). The
-        # strip was turned off when the PC shut down, so an evening start would
-        # otherwise stay dark; never turning it off keeps a strip switched on
+        self._spawn(self._configure_fallback())
+
+    async def _configure_fallback(self) -> None:
+        # The app sends `configure` right after `ready`. Waiting for it before
+        # connecting anything means a strip the user released or unchecked
+        # for Night Light is never touched at startup.
+        await asyncio.sleep(self.configure_grace)
+        if self.configured:
+            return
+        strips, groups = self.implicit_config
+        if strips:
+            log.info("Клієнт не надіслав налаштування, працюю зі стрічкою %s", strips[0].address)
+        await self._apply_config(strips, groups)
+
+    async def _apply_config(self, strips: list[StripConfig], groups: list[GroupConfig]) -> None:
+        first = not self.configured
+        self.configured = True
+        await self.strips.configure(strips, groups)
+        if first:
+            self._startup_actions()
+
+    def _startup_actions(self) -> None:
+        # Startup only ever turns strips ON (spec: "startup behavior"). They
+        # were turned off when the PC shut down, so an evening start would
+        # otherwise stay dark; never turning one off keeps a strip switched on
         # with the remote untouched.
-        if self.sync_enabled and self.night_active and self.led.address is not None:
-            self._spawn(self._set_power_logged(True, "старт", SLOW_BLUETOOTH_TIMEOUT))
+        if self.night_active:
+            for led in self.strips.with_flag("night_light"):
+                self._spawn(self._set_power_logged(led, True, "старт", SLOW_BLUETOOTH_TIMEOUT))
 
     async def wait_stopped(self) -> None:
         await self._stopped.wait()
@@ -87,22 +115,20 @@ class Service:
 
     async def close(self) -> None:
         # If Windows is shutting down and Electron already closed our stdin,
-        # finish turning the strip off before letting go of the connection.
+        # finish turning the strips off before letting go of the connections.
         if self._system_power_off is not None and not self._system_power_off.done():
             await asyncio.wait([self._system_power_off], timeout=SYSTEM_POWER_OFF_TIMEOUT)
         for task in list(self._tasks):
             task.cancel()
         if self.night_light is not None:
             self.night_light.stop()
-        await self.led.stop()
+        await self.strips.stop()
+        await self.strips.store.flush()
 
     # ------------------------------------------------------------ messaging
 
     def state(self) -> dict:
-        return {
-            **self.led.snapshot(),
-            "night_light": {"active": bool(self.night_active), "sync": self.sync_enabled},
-        }
+        return {**self.strips.summary(), "night_light": {"active": bool(self.night_active)}}
 
     def emit_state(self) -> None:
         self.writer.write(protocol.event("state", self.state()))
@@ -147,19 +173,39 @@ class Service:
     async def cmd_get_state(self, params: dict) -> dict:
         return self.state()
 
+    async def cmd_configure(self, params: dict) -> dict:
+        strips, groups = parse_config(params)
+        await self._apply_config(strips, groups)
+        return self.state()
+
     async def cmd_power(self, params: dict) -> dict:
         on = params.get("on")
         if not isinstance(on, bool):
             raise ProtocolError(ErrorCode.INVALID_PARAMS, "'on' must be true or false")
-        await self.led.set_power(on)
-        return self.state()
+        leds = self.strips.resolve(params.get("target"), allow_all=True)
+        return await self._each(leds, lambda led: led.set_power(on))
 
     async def cmd_set_color(self, params: dict) -> dict:
-        await self.led.set_color(params.get("r"), params.get("g"), params.get("b"))
-        return self.state()
+        leds = self.strips.resolve(params.get("target"))
+        r, g, b = params.get("r"), params.get("g"), params.get("b")
+        bledom.color(r, g, b)  # validate once, before anything is queued
+        return await self._each(leds, lambda led: led.set_color(r, g, b))
 
     async def cmd_set_brightness(self, params: dict) -> dict:
-        await self.led.set_brightness(params.get("level"))
+        leds = self.strips.resolve(params.get("target"))
+        level = params.get("level")
+        bledom.brightness(level)
+        return await self._each(leds, lambda led: led.set_brightness(level))
+
+    async def cmd_identify(self, params: dict) -> dict:
+        address = params.get("address")
+        if not isinstance(address, str) or not MAC_RE.match(address):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "'address' must look like AA:BB:CC:DD:EE:FF")
+        led = self.strips.get(address)
+        if led is not None:
+            await led.identify()
+        else:
+            await self.blink(address.upper())
         return self.state()
 
     async def cmd_scan(self, params: dict) -> list:
@@ -168,29 +214,27 @@ class Service:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'seconds' must be between 0 and {discovery.MAX_SECONDS}")
         return await self.scan(seconds)
 
-    async def cmd_set_device(self, params: dict) -> dict:
-        address = params.get("address")
-        if address is not None and (not isinstance(address, str) or not MAC_RE.match(address)):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, "'address' must look like AA:BB:CC:DD:EE:FF or be null")
-        log.info("Нова адреса стрічки: %s", address)
-        await self.led.set_address(address.upper() if address else None)
-        self.emit_state()
-        return self.state()
-
-    async def cmd_set_night_light_sync(self, params: dict) -> dict:
-        enabled = params.get("enabled")
-        if not isinstance(enabled, bool):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, "'enabled' must be true or false")
-        self.sync_enabled = enabled
-        log.info("Синхронізація з нічником: %s", "увімкнена" if enabled else "вимкнена")
-        self.emit_state()
-        return self.state()
-
     async def cmd_shutdown(self, params: dict) -> None:
         # Respond first (the caller of _handle writes the response right after
         # we return), then stop on the next loop iteration.
         asyncio.get_running_loop().call_soon(self.request_stop)
         return None
+
+    async def _each(self, leds: list[LedConnection], action) -> dict:
+        """Run one command on several strips at once.
+
+        A group or "all" succeeds if at least one strip did it; the state
+        event shows which ones did. Only when every strip failed does the
+        client get the error.
+        """
+        results = await asyncio.gather(*(action(led) for led in leds), return_exceptions=True)
+        errors = [r for r in results if isinstance(r, BaseException)]
+        for led, result in zip(leds, results):
+            if isinstance(result, BaseException):
+                log.warning("Стрічка %s не виконала команду: %s", led.address, result)
+        if errors and len(errors) == len(leds):
+            raise errors[0]
+        return self.state()
 
     # ----------------------------------------------------------- Night Light
 
@@ -201,34 +245,44 @@ class Service:
             return
         log.info("Нічне світло %s", "увімкнулось" if active else "вимкнулось")
         self.emit_state()
-        if self.sync_enabled and previous is not None:
-            self._spawn(self._set_power_logged(active, "нічник"))
+        if previous is not None and self.configured:
+            for led in self.strips.with_flag("night_light"):
+                self._spawn(self._set_power_logged(led, active, "нічник"))
 
-    async def _set_power_logged(self, on: bool, reason: str, timeout: float | None = None) -> None:
+    async def _set_power_logged(self, led: LedConnection, on: bool, reason: str, timeout: float | None = None) -> None:
         try:
-            await self.led.set_power(on, timeout)
+            await led.set_power(on, timeout)
         except (NotConnectedError, NoDeviceError) as e:
-            log.warning("Не вдалося %s стрічку (%s): %s", "увімкнути" if on else "вимкнути", reason, e)
+            log.warning("Не вдалося %s стрічку %s (%s): %s", "увімкнути" if on else "вимкнути", led.address, reason, e)
 
     # --------------------------------------------------------- power events
 
     async def power_off_for_system(self) -> None:
-        """Shutdown / sleep: turn the strip off as fast as possible."""
+        """Shutdown / sleep: turn off every strip with "turn off with the PC", in parallel."""
         self._system_power_off = asyncio.current_task()
-        self.led.retry_now()  # if we are in a backoff delay, try connecting right away
-        await self._set_power_logged(False, "завершення роботи", SYSTEM_POWER_OFF_TIMEOUT)
+        leds = self.strips.with_flag("off_with_pc")
+        for led in leds:
+            led.retry_now()  # if it is in a backoff delay, try connecting right away
+        await asyncio.gather(
+            *(self._set_power_logged(led, False, "завершення роботи", SYSTEM_POWER_OFF_TIMEOUT) for led in leds)
+        )
 
     def on_resume(self) -> None:
-        # The old connection is almost certainly dead after sleep.
-        self.led.reconnect_now()
+        # The old connections are almost certainly dead after sleep.
+        for led in self.strips:
+            if not led.released:
+                led.reconnect_now()
         if self.night_light is None:
             return
         self.night_active = self.night_light.refresh()
         self.emit_state()
-        # The strip was turned off when going to sleep, and Night Light did not
-        # change, so the transition logic will not fire; turn it back on here.
-        if self.sync_enabled and self.night_active:
-            self._spawn(self._set_power_logged(True, "пробудження", SLOW_BLUETOOTH_TIMEOUT))
+        # Strips turned off for sleep come back on if Night Light is active:
+        # only those that were turned off, i.e. with both checkboxes.
+        if self.night_active:
+            turned_off = set(self.strips.with_flag("off_with_pc"))
+            for led in self.strips.with_flag("night_light"):
+                if led in turned_off:
+                    self._spawn(self._set_power_logged(led, True, "пробудження", SLOW_BLUETOOTH_TIMEOUT))
 
     # ----------------------------------------------------------------- utils
 

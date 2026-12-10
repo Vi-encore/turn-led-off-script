@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { PROTOCOL_VERSION } from '@shared/protocol'
 import type { ChildLike } from '../serviceClient'
 
 /**
@@ -39,7 +40,7 @@ export class FakeChild extends EventEmitter implements ChildLike {
     this.sendLine(JSON.stringify(message))
   }
 
-  ready(protocol = 1): void {
+  ready(protocol = PROTOCOL_VERSION): void {
     this.send({ event: 'ready', data: { protocol } })
   }
 
