@@ -19,8 +19,14 @@ context: |
     sync (registry blob in CloudStore), turning strips off on PC shutdown
     and sleep. Electron spawns it and talks to it over JSON lines (stdin/stdout,
     protocol v2: the app sends its strips and groups with `configure`).
-  - Later phases: installer (packaged exe), screen-color sync for video/games
-    (Electron desktopCapturer). After all planned features: rewrite the
+  - Packaging: `npm run dist` builds the service into led-service.exe
+    (PyInstaller, one folder) and a per-user NSIS installer (electron-builder,
+    unsigned, no auto-update). The installed app and the development version
+    share settings (%APPDATA%\led-strip-app) and the single-instance lock;
+    the installed app owns the startup task. Development still runs the
+    service with the repo .venv.
+  - Later phases: screen-color sync for video/games (Electron
+    desktopCapturer); maybe GitHub Releases for the installer. After all planned features: rewrite the
     desktop app from Electron to Tauri (Rust + WebView2) for a much smaller
     app; keep the React renderer, rewrite the main process in Rust.
 
