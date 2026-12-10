@@ -22,7 +22,7 @@ The app only runs from the development checkout: the tray app is `electron.exe a
 
 ### Modified Capabilities
 - `service-host`: the installed app starts its bundled service executable instead of Python from the repo.
-- `tray`: "Start with Windows" points the startup task at the installed copy instead of the development checkout.
+- `tray`: a new requirement: the startup entry starts the installed copy instead of the development checkout.
 
 ## Impact
 
