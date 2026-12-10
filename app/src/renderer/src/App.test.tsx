@@ -91,4 +91,36 @@ describe('App', () => {
     expect(screen.getByText(/Нічого не знайдено/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Шукати знову' })).toBeTruthy()
   })
+
+  it('starts in the language the main process resolved', async () => {
+    await renderApp({ language: 'en' })
+    expect(screen.getByText('Connected')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Power' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Find the strip' })).toBeTruthy()
+    expect(document.documentElement.lang).toBe('en')
+  })
+
+  it('switches the language at once and saves the choice', async () => {
+    const fake = await renderApp()
+    expect(document.documentElement.lang).toBe('uk')
+    const select = screen.getByRole('combobox', { name: 'Мова' }) as HTMLSelectElement
+    expect(select.value).toBe('auto')
+    expect(screen.getByRole('option', { name: 'Як у системі (Українська)' })).toBeTruthy()
+    await act(async () => {
+      fireEvent.change(select, { target: { value: 'en' } })
+    })
+    expect(fake.led.setLanguage).toHaveBeenCalledWith('en')
+    expect(screen.getByText('Connected')).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Language' }) as HTMLSelectElement).value).toBe('en')
+    expect(screen.getByRole('option', { name: 'System default (Українська)' })).toBeTruthy()
+    expect(document.documentElement.lang).toBe('en')
+  })
+
+  it('falls back to English if the language cannot be read', async () => {
+    const fake = installFakeLed()
+    fake.led.getLanguage.mockRejectedValueOnce(new Error('no main'))
+    render(<App />)
+    await act(async () => {})
+    expect(screen.getByText('Connected')).toBeTruthy()
+  })
 })

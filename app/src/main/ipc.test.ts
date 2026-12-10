@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Channels } from '@shared/api'
 import { registerIpc, type IpcMainLike } from './ipc'
 import { ServiceError } from './serviceClient'
-import type { SettingsStore } from './settings'
+import { DEFAULT_SETTINGS, type AppSettings, type SettingsStore } from './settings'
 import type { Supervisor } from './supervisor'
 import { sampleState } from './testing/samples'
 
@@ -11,9 +11,10 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const ipc: IpcMainLike = { handle: (channel, fn) => handlers.set(channel, fn) }
   const request = vi.fn(requestImpl ?? (async () => sampleState()))
   const supervisor = { request, state: sampleState(), status: { kind: 'ready' } } as unknown as Supervisor
-  const update = vi.fn()
-  const settings = { update } as unknown as SettingsStore
-  registerIpc(ipc, supervisor, settings)
+  const current = { ...DEFAULT_SETTINGS }
+  const update = vi.fn((patch: Partial<AppSettings>) => Object.assign(current, patch))
+  const settings = { update, current } as unknown as SettingsStore
+  registerIpc(ipc, supervisor, settings, () => ['uk', 'en-US'])
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
   return { call, request, update, handlers }
 }
@@ -31,6 +32,8 @@ describe('registerIpc', () => {
         Channels.scan,
         Channels.setDevice,
         Channels.setNightLightSync,
+        Channels.getLanguage,
+        Channels.setLanguage,
       ].sort(),
     )
   })
@@ -91,6 +94,30 @@ describe('registerIpc', () => {
       ok: false,
       error: { code: 'service_unavailable', message: 'down' },
     })
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('reports the language: auto follows the system list', async () => {
+    const { call } = setup()
+    expect(await call(Channels.getLanguage)).toEqual({
+      ok: true,
+      value: { setting: 'auto', resolved: 'uk', system: 'uk' },
+    })
+  })
+
+  it('saves a language choice and returns what it means', async () => {
+    const { call, update } = setup()
+    expect(await call(Channels.setLanguage, 'en')).toEqual({
+      ok: true,
+      value: { setting: 'en', resolved: 'en', system: 'uk' },
+    })
+    expect(update).toHaveBeenCalledWith({ language: 'en' })
+  })
+
+  it('rejects an unknown language setting without saving', async () => {
+    const { call, update } = setup()
+    const result = (await call(Channels.setLanguage, 'de')) as { ok: false; error: { code: string } }
+    expect(result.error.code).toBe('invalid_args')
     expect(update).not.toHaveBeenCalled()
   })
 })

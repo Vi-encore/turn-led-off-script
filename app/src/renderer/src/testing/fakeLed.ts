@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { LedApi, ServiceStatus } from '@shared/api'
+import type { Language, LanguageInfo, LanguageSetting, LedApi, ServiceStatus } from '@shared/api'
 import type { LedState } from '@shared/protocol'
 
 export function sampleState(overrides: Partial<LedState> = {}): LedState {
@@ -15,7 +15,14 @@ export function sampleState(overrides: Partial<LedState> = {}): LedState {
 }
 
 /** A window.led stand-in whose events tests can fire by hand. */
-export function installFakeLed(initial: { status?: ServiceStatus; state?: LedState | null } = {}) {
+/** What the fake main process answers for a setting, on a system whose language is `system`. */
+export function languageInfo(setting: LanguageSetting, system: Language = 'uk'): LanguageInfo {
+  return { setting, resolved: setting === 'auto' ? system : setting, system }
+}
+
+export function installFakeLed(
+  initial: { status?: ServiceStatus; state?: LedState | null; language?: LanguageSetting } = {},
+) {
   const stateListeners = new Set<(s: LedState) => void>()
   const statusListeners = new Set<(s: ServiceStatus) => void>()
   const led = {
@@ -27,6 +34,8 @@ export function installFakeLed(initial: { status?: ServiceStatus; state?: LedSta
     scan: vi.fn(async () => []),
     setDevice: vi.fn(async () => sampleState()),
     setNightLightSync: vi.fn(async () => sampleState()),
+    getLanguage: vi.fn(async () => languageInfo(initial.language ?? 'auto')),
+    setLanguage: vi.fn(async (setting: LanguageSetting) => languageInfo(setting)),
     onState: (l: (s: LedState) => void) => (stateListeners.add(l), () => stateListeners.delete(l)),
     onServiceStatus: (l: (s: ServiceStatus) => void) => (statusListeners.add(l), () => statusListeners.delete(l)),
   } satisfies LedApi

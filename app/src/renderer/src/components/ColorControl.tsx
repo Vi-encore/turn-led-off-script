@@ -1,6 +1,7 @@
 import { RgbColorPicker } from 'react-colorful'
 import type { Rgb } from '@shared/protocol'
 import { toHex, toObject, type RgbObject } from '../lib/color'
+import { useI18n } from '../i18n/I18nProvider'
 import { useLiveControl } from '../lib/useLiveControl'
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export function ColorControl({ color, disabled, onError }: Props) {
+  const { t } = useI18n()
   const [value, change] = useLiveControl<RgbObject>(
     toObject(color),
     ({ r, g, b }) => window.led.setColor(r, g, b),
@@ -19,7 +21,7 @@ export function ColorControl({ color, disabled, onError }: Props) {
   return (
     <section className={`card ${disabled ? 'is-disabled' : ''}`} aria-disabled={disabled}>
       <div className="row">
-        <span className="label">Колір</span>
+        <span className="label">{t.color}</span>
         <span className="swatch" style={{ background: toHex(value) }} aria-label={toHex(value)} />
       </div>
       {/* react-colorful has no `disabled` prop: an inert wrapper blocks input

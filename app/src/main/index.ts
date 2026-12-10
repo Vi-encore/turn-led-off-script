@@ -103,8 +103,10 @@ function startService(): void {
     onState: (state) => broadcast(Channels.state, state),
     log,
   })
-  registerIpc(ipcMain, supervisor, settings)
+  // Read on every call, not cached: cheap, and always the current Windows list.
+  registerIpc(ipcMain, supervisor, settings, () => app.getPreferredSystemLanguages())
   log(`starting service: ${python} (settings ${JSON.stringify(settings.current)})`)
+  log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
   supervisor.start()
 }
 

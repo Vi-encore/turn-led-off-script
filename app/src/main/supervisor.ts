@@ -204,7 +204,12 @@ export class Supervisor {
       // app may not hear about the shutdown before that. Restarting now
       // would start a process in a dying session.
       this.opts.log(`service was terminated by Windows (${reason}); session is probably ending`)
-      this.setStatus({ kind: 'restarting', error: 'Windows завершила сервіс', retryInMs: SESSION_END_RESTART_DELAY_MS })
+      this.setStatus({
+        kind: 'restarting',
+        error: `terminated by Windows (${reason})`,
+        reason: 'terminated_by_windows',
+        retryInMs: SESSION_END_RESTART_DELAY_MS,
+      })
       this.restartTimer = setTimeout(() => this.launch(), SESSION_END_RESTART_DELAY_MS)
       return
     }

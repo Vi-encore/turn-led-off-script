@@ -220,7 +220,7 @@ describe('Supervisor when Windows terminates the service', () => {
     supervisor.start()
     current().ready()
     current().exit(code)
-    expect(supervisor.status).toMatchObject({ kind: 'restarting', retryInMs: 60_000 })
+    expect(supervisor.status).toMatchObject({ kind: 'restarting', retryInMs: 60_000, reason: 'terminated_by_windows' })
     await vi.advanceTimersByTimeAsync(59_000)
     expect(children).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1_000)

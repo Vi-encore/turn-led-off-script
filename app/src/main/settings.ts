@@ -1,13 +1,16 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { LANGUAGE_SETTINGS, type LanguageSetting } from '@shared/api'
 
 export interface AppSettings {
   /** MAC address of the chosen strip; null means "not chosen, let the service use .env". */
   address: string | null
   nightLightSync: boolean
+  /** Window language; `auto` follows the Windows display-language list on every start. */
+  language: LanguageSetting
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { address: null, nightLightSync: true }
+export const DEFAULT_SETTINGS: AppSettings = { address: null, nightLightSync: true, language: 'auto' }
 
 export const MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
 
@@ -17,6 +20,9 @@ function sanitize(raw: unknown): AppSettings {
   return {
     address: typeof v.address === 'string' && MAC_RE.test(v.address) ? v.address.toUpperCase() : null,
     nightLightSync: typeof v.nightLightSync === 'boolean' ? v.nightLightSync : DEFAULT_SETTINGS.nightLightSync,
+    language: LANGUAGE_SETTINGS.includes(v.language as LanguageSetting)
+      ? (v.language as LanguageSetting)
+      : DEFAULT_SETTINGS.language,
   }
 }
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ScanResult } from '@shared/protocol'
+import { useI18n } from '../i18n/I18nProvider'
 
 interface Props {
   address: string | null
@@ -17,6 +18,7 @@ export function sortDevices(devices: ScanResult[]): ScanResult[] {
 }
 
 export function DevicePanel({ address, serviceReady, onError }: Props) {
+  const { t } = useI18n()
   const [scan, setScan] = useState<ScanState>({ kind: 'idle' })
   const [choosing, setChoosing] = useState<string | null>(null)
 
@@ -46,16 +48,16 @@ export function DevicePanel({ address, serviceReady, onError }: Props) {
     <section className="card">
       <div className="row">
         <div>
-          <span className="label">Пристрій</span>
-          <div className="hint mono">{address ?? 'не вибрано'}</div>
+          <span className="label">{t.device.title}</span>
+          <div className="hint mono">{address ?? t.device.notChosen}</div>
         </div>
         <button type="button" className="button" disabled={!serviceReady || scan.kind === 'scanning'} onClick={runScan}>
-          {scan.kind === 'scanning' ? 'Шукаю…' : scan.kind === 'done' ? 'Шукати знову' : 'Знайти стрічку'}
+          {scan.kind === 'scanning' ? t.device.scanning : scan.kind === 'done' ? t.device.scanAgain : t.device.find}
         </button>
       </div>
 
       {scan.kind === 'done' && scan.devices.length === 0 && (
-        <p className="hint">Нічого не знайдено. Перевірте, чи стрічка під’єднана до живлення, і спробуйте ще раз.</p>
+        <p className="hint">{t.device.nothingFound}</p>
       )}
 
       {scan.kind === 'done' && scan.devices.length > 0 && (
@@ -63,23 +65,23 @@ export function DevicePanel({ address, serviceReady, onError }: Props) {
           {scan.devices.map((d) => (
             <li key={d.address} className={d.likely_strip ? 'likely' : ''}>
               <div>
-                <div>{d.name || 'Без назви'}</div>
+                <div>{d.name || t.device.noName}</div>
                 <div className="hint mono">
                   {d.address}
                   {d.rssi !== null && ` · ${d.rssi} dBm`}
                 </div>
               </div>
               {d.address === address ? (
-                <span className="hint">вибрана</span>
+                <span className="hint">{t.device.chosen}</span>
               ) : (
                 <button
                   type="button"
                   className="button"
                   disabled={choosing !== null}
                   onClick={() => choose(d)}
-                  aria-label={`Вибрати ${d.name || d.address}`}
+                  aria-label={t.device.chooseLabel(d.name || d.address)}
                 >
-                  {choosing === d.address ? '…' : 'Вибрати'}
+                  {choosing === d.address ? '…' : t.device.choose}
                 </button>
               )}
             </li>

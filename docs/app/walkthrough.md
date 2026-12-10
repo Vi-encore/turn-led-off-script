@@ -94,7 +94,7 @@ File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
 
 File: [src/main/settings.ts](../../app/src/main/settings.ts).
 
-The app owns two settings: the chosen strip address and whether Night Light sync is on. They live in `settings.json` in Electron's `userData` folder and are passed to the service as flags (`--address`, `--no-night-light-sync`) on every start.
+The app owns three settings: the chosen strip address, whether Night Light sync is on, and the window language. They live in `settings.json` in Electron's `userData` folder. The first two are passed to the service as flags (`--address`, `--no-night-light-sync`) on every start; the language is only the app's business (see [Languages](#languages)).
 
 - **Why the sync setting is a start-up flag** and not a command sent after `ready`: the service decides at start whether to turn the strip on for Night Light. A command would arrive too late.
 - **Atomic write:** write a temp file, then rename it over the real one. A rename either happens completely or not at all, so a crash mid-save cannot leave half a file.
@@ -156,8 +156,22 @@ Entry: [src/renderer/src/App.tsx](../../app/src/renderer/src/App.tsx).
   - The service coalesces too (latest value wins, at most one write per 50 ms), so a few extra requests do no harm.
   - During the drag, and 500 ms after it, the control shows its *own* value and ignores incoming state. Responses for older values are still arriving, and applying them would make the handle jump backwards.
 - **[`DevicePanel`](../../app/src/renderer/src/components/DevicePanel.tsx)** scans for 5 s, sorts likely strips first and then by signal, and on "Вибрати" calls `setDevice`. The main process remembers the address.
-- **Errors** are shown as short messages ([`useToasts`](../../app/src/renderer/src/lib/useToasts.ts)) that disappear after 4 s. [`errorMessage`](../../app/src/renderer/src/lib/status.ts) maps protocol codes to Ukrainian text.
+- **Errors** are shown as short messages ([`useToasts`](../../app/src/renderer/src/lib/useToasts.ts)) that disappear after 4 s. [`errorMessage`](../../app/src/renderer/src/lib/status.ts) maps protocol codes to text in the current language.
 - **Styling** ([styles.css](../../app/src/renderer/src/styles.css)) uses plain CSS with variables and follows the OS light/dark setting through `prefers-color-scheme`. A theme switch and accent color will only need to change the variables.
+
+### Languages
+
+The window speaks Ukrainian and English. Files: [i18n/](../../app/src/renderer/src/i18n/) in the renderer, [language.ts](../../app/src/main/language.ts) in the main process.
+
+- **The setting** is `language` in `settings.json`: `auto` (default), `uk` or `en`.
+- **Who decides.** The main process, in `resolveLanguage`. With `auto` it reads `app.getPreferredSystemLanguages()` (the Windows display-language list, in the user's order) and takes the *first* language it has a translation for, comparing only the base language (`uk-UA` → `uk`). So `en-US, uk-UA` gives English, because the user put English first, and `ru-RU, uk-UA` gives Ukrainian, because Russian is skipped. Nothing supported → English. The main process decides, not the window, because the tray menu (next change) is built in the main process and needs the same answer.
+- **`auto` is resolved on every start**, not saved once. If the user switches Windows to another language and never touched the selector, the app follows.
+- **Dictionaries, no library.** [messages.ts](../../app/src/renderer/src/i18n/messages.ts) is an interface listing every text; [uk.ts](../../app/src/renderer/src/i18n/uk.ts) and [en.ts](../../app/src/renderer/src/i18n/en.ts) are typed as that interface. A forgotten translation is a `tsc` error, not an empty label. Texts with a value inside are functions (`chooseLabel: (name) => ...`). For ~40 strings and no plurals, a library like i18next would add a dependency and string keys the compiler cannot check.
+- **[`I18nProvider`](../../app/src/renderer/src/i18n/I18nProvider.tsx)** asks the main process (`window.led.getLanguage()`) before rendering anything, so the window never flashes in the wrong language. It sets `<html lang>` for screen readers. Components read texts with `const { t } = useI18n()`.
+- **The selector** ([LanguageSelect](../../app/src/renderer/src/components/LanguageSelect.tsx)) is a native `<select>`. Language names are written in their own language (`Українська`, `English`), so someone who landed in a language they cannot read still finds theirs. `setLanguage` saves the choice and returns the new `{ setting, resolved, system }`; the provider re-renders the whole window with the other dictionary.
+- **Statuses from the main process** carry codes, not sentences: "Windows terminated the service" is `reason: 'terminated_by_windows'` and the window translates it. Technical details (exit codes, Python messages) are shown as they are.
+
+**Adding a text:** add the key to `Messages`, then `tsc` points at both dictionaries until each has it. **Adding a language:** add its code to `LANGUAGES` in [shared/api.ts](../../app/src/shared/api.ts), its name to `LANGUAGE_NAMES`, and a dictionary file; `resolveLanguage` picks it up from the system list automatically.
 
 ---
 
@@ -185,6 +199,7 @@ Run `npm test` in `app/`.
 | Protocol client | `serviceClient.test.ts` | Fake child process, fake timers |
 | Restart/backoff/stop | `supervisor.test.ts` | Fake child, fake timers (minutes pass instantly) |
 | Settings, log | `settings.test.ts`, `logger.test.ts` | Temp folders |
+| Language choice | `language.test.ts` | Plain unit tests over system-language lists |
 | IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
 | Real service | `serviceProcess.test.ts` | Starts `.venv` Python with a fake address; skipped without `.venv` |
 | UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |

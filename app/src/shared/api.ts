@@ -1,6 +1,28 @@
 import type { ErrorInfo, LedState, ScanResult } from './protocol'
 
 /**
+ * Why the service is being restarted, when the window can say it in words.
+ * Without a reason the window shows the technical `error` as it is.
+ */
+export type RestartReason = 'terminated_by_windows'
+
+/** Languages the window is translated into. */
+export const LANGUAGES = ['uk', 'en'] as const
+export type Language = (typeof LANGUAGES)[number]
+
+/** The user's choice: a fixed language, or `auto` = follow Windows. */
+export type LanguageSetting = 'auto' | Language
+export const LANGUAGE_SETTINGS: readonly LanguageSetting[] = ['auto', ...LANGUAGES]
+
+export interface LanguageInfo {
+  setting: LanguageSetting
+  /** What `setting` means right now: the language the window should use. */
+  resolved: Language
+  /** What `auto` would resolve to, so the selector can name it. */
+  system: Language
+}
+
+/**
  * Health of the service process, as seen by the app.
  * - starting:   process spawned, waiting for `ready`
  * - ready:      commands can be sent
@@ -11,7 +33,7 @@ import type { ErrorInfo, LedState, ScanResult } from './protocol'
 export type ServiceStatus =
   | { kind: 'starting' }
   | { kind: 'ready' }
-  | { kind: 'restarting'; error: string; retryInMs: number }
+  | { kind: 'restarting'; error: string; retryInMs: number; reason?: RestartReason }
   | { kind: 'failed'; error: string }
   | { kind: 'stopped' }
 
@@ -25,6 +47,8 @@ export interface LedApi {
   scan(seconds?: number): Promise<ScanResult[]>
   setDevice(address: string | null): Promise<LedState>
   setNightLightSync(enabled: boolean): Promise<LedState>
+  getLanguage(): Promise<LanguageInfo>
+  setLanguage(setting: LanguageSetting): Promise<LanguageInfo>
   onState(listener: (state: LedState) => void): () => void
   onServiceStatus(listener: (status: ServiceStatus) => void): () => void
 }
@@ -45,6 +69,8 @@ export const Channels = {
   scan: 'led:scan',
   setDevice: 'led:set-device',
   setNightLightSync: 'led:set-night-light-sync',
+  getLanguage: 'app:get-language',
+  setLanguage: 'app:set-language',
   state: 'led:state',
   serviceStatus: 'led:service-status',
 } as const

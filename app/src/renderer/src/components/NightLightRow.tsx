@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { LedState } from '@shared/protocol'
+import { useI18n } from '../i18n/I18nProvider'
 
 interface Props {
   nightLight: LedState['night_light'] | null
@@ -8,6 +9,7 @@ interface Props {
 }
 
 export function NightLightRow({ nightLight, serviceReady, onError }: Props) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const sync = nightLight?.sync ?? false
 
@@ -25,16 +27,14 @@ export function NightLightRow({ nightLight, serviceReady, onError }: Props) {
   return (
     <section className="card row">
       <div>
-        <span className="label">Синхронізація з нічником</span>
-        <div className="hint">
-          Нічник зараз: {nightLight ? (nightLight.active ? 'увімкнений' : 'вимкнений') : '—'}
-        </div>
+        <span className="label">{t.nightLight.title}</span>
+        <div className="hint">{t.nightLight.now(nightLight ? nightLight.active : null)}</div>
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={sync}
-        aria-label="Синхронізація з нічником"
+        aria-label={t.nightLight.title}
         className={`switch ${sync ? 'switch-on' : ''}`}
         disabled={!serviceReady || !nightLight || busy}
         onClick={toggle}

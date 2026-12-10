@@ -125,6 +125,20 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .button:hover:not(:disabled) { border-color: var(--accent); }
 .button:disabled { opacity: 0.5; cursor: default; }
 
+/* Language selector: styled like .button, keeps the native dropdown. */
+.select {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 60%;
+}
+.select:hover, .select:focus-visible { border-color: var(--accent); }
+
 .devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .devices li {
   display: flex;

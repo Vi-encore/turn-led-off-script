@@ -1,6 +1,7 @@
-import { Channels, type ServiceStatus } from '@shared/api'
+import { Channels, LANGUAGE_SETTINGS, type LanguageInfo, type LanguageSetting, type ServiceStatus } from '@shared/api'
 import type { IpcResult } from '@shared/ipcResult'
 import type { ErrorCode, LedState, ScanResult } from '@shared/protocol'
+import { resolveLanguage } from './language'
 import { ServiceError } from './serviceClient'
 import { MAC_RE, type SettingsStore } from './settings'
 import type { Supervisor } from './supervisor'
@@ -40,7 +41,12 @@ async function wrap<T>(fn: () => T | Promise<T>): Promise<IpcResult<T>> {
  * here even though the service checks them too: the main process is the
  * trust boundary, and a clear `invalid_args` beats a round trip to Python.
  */
-export function registerIpc(ipc: IpcMainLike, supervisor: Supervisor, settings: SettingsStore): void {
+export function registerIpc(
+  ipc: IpcMainLike,
+  supervisor: Supervisor,
+  settings: SettingsStore,
+  systemLanguages: () => readonly string[] = () => [],
+): void {
   const on = <A extends unknown[], T>(channel: string, fn: (...args: A) => T | Promise<T>) =>
     ipc.handle(channel, (_event, ...args) => wrap(() => fn(...(args as A))))
 
@@ -83,5 +89,22 @@ export function registerIpc(ipc: IpcMainLike, supervisor: Supervisor, settings: 
     const state = await supervisor.request('set_night_light_sync', { enabled: enabled as boolean })
     settings.update({ nightLightSync: enabled as boolean })
     return state
+  })
+
+  const languageInfo = (): LanguageInfo => {
+    const system = systemLanguages()
+    return {
+      setting: settings.current.language,
+      resolved: resolveLanguage(settings.current.language, system),
+      system: resolveLanguage('auto', system),
+    }
+  }
+
+  on(Channels.getLanguage, languageInfo)
+
+  on(Channels.setLanguage, (setting: unknown) => {
+    check(LANGUAGE_SETTINGS.includes(setting as LanguageSetting), `setting must be one of ${LANGUAGE_SETTINGS.join(', ')}`)
+    settings.update({ language: setting as LanguageSetting })
+    return languageInfo()
   })
 }

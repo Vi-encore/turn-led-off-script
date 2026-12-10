@@ -38,6 +38,8 @@ const led: LedApi = {
   scan: (seconds) => invoke(Channels.scan, seconds),
   setDevice: (address) => invoke(Channels.setDevice, address),
   setNightLightSync: (enabled) => invoke(Channels.setNightLightSync, enabled),
+  getLanguage: () => invoke(Channels.getLanguage),
+  setLanguage: (setting) => invoke(Channels.setLanguage, setting),
   onState: (listener) => subscribe<LedState>(Channels.state, listener),
   onServiceStatus: (listener) => subscribe<ServiceStatus>(Channels.serviceStatus, listener),
 }

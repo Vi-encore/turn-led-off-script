@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useI18n } from '../i18n/I18nProvider'
 
 interface Props {
   power: boolean | null
@@ -12,6 +13,7 @@ interface Props {
  * a failure it simply stays where the strip really is.
  */
 export function PowerToggle({ power, disabled, onError }: Props) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const on = power === true
 
@@ -28,12 +30,12 @@ export function PowerToggle({ power, disabled, onError }: Props) {
 
   return (
     <section className="card row">
-      <span className="label">Живлення</span>
+      <span className="label">{t.power}</span>
       <button
         type="button"
         role="switch"
         aria-checked={on}
-        aria-label="Живлення"
+        aria-label={t.power}
         aria-busy={busy}
         className={`switch ${on ? 'switch-on' : ''}`}
         disabled={disabled || busy}

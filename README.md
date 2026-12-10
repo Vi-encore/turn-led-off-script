@@ -137,7 +137,7 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 
 ## 🖥 Electron App (new, branch `feat/electron-app`)
 
-A desktop window for the strip: connection status, power, color, brightness, Night Light sync and choosing the strip. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
+A desktop window for the strip: connection status, power, color, brightness, Night Light sync and choosing the strip. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
 ### Prerequisites
 
@@ -163,7 +163,7 @@ The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use an
 
 | What | Where |
 | --- | --- |
-| App settings (chosen strip, sync on/off) | `%APPDATA%\led-strip-app\settings.json` |
+| App settings (chosen strip, sync on/off, language) | `%APPDATA%\led-strip-app\settings.json` |
 | App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
 | How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
 
