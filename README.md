@@ -93,6 +93,46 @@ shutdown /s /t 0
 
 Now, simply use this shortcut whenever you want to turn off your PC and the LED strip simultaneously!
 
+## 🧩 LED Service (new, branch `feat/electron-app`)
+
+The `service/` package replaces the separate scripts with one long-running process. It keeps the Bluetooth connection open (commands take milliseconds instead of 5–25 s), syncs with Night Light, remembers the last color and brightness, and turns the strip off on PC shutdown and sleep. The upcoming Electron app will talk to it over stdin/stdout.
+
+> **Before testing:** stop the legacy `main.py` (remove `sync_night_light.bat` from the Startup folder and end the `pythonw.exe` process). The strip accepts only one connection at a time.
+
+### Install and test
+
+```bash
+.venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
+.venv\Scripts\python -m pytest
+```
+
+### Run
+
+```bash
+.venv\Scripts\python -m service
+```
+
+The address comes from `MAC_ADDRESS` in `.env`, or pass `--address AA:BB:CC:DD:EE:FF`. The service prints JSON lines; type requests one per line and press Enter:
+
+```json
+{"id": 1, "cmd": "get_state"}
+{"id": 2, "cmd": "power", "params": {"on": true}}
+{"id": 3, "cmd": "set_color", "params": {"r": 255, "g": 140, "b": 60}}
+{"id": 4, "cmd": "set_brightness", "params": {"level": 60}}
+{"id": 5, "cmd": "scan", "params": {"seconds": 5}}
+{"id": 6, "cmd": "set_night_light_sync", "params": {"enabled": false}}
+{"id": 7, "cmd": "set_device", "params": {"address": "AA:BB:CC:DD:EE:FF"}}
+{"id": 8, "cmd": "shutdown"}
+```
+
+Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the background without a console (and without Electron), use `.venv\Scripts\pythonw -m service`; with no stdin it keeps running until the PC shuts down.
+
+| What | Where |
+| --- | --- |
+| Log | `%LOCALAPPDATA%\LedStrip\logs\service.log` (override with `--log-dir`) |
+| Remembered color/brightness | `%LOCALAPPDATA%\LedStrip\state.json` (override with `--data-dir`) |
+| How and why it works | [docs/service/walkthrough.md](docs/service/walkthrough.md) |
+
 ## 🔮 Future Roadmap (Electron App)
 
 Currently, the scripts run strictly as automated background tasks. However, this repository will soon be upgraded!

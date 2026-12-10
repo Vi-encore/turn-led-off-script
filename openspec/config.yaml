@@ -1,0 +1,57 @@
+schema: spec-driven
+
+context: |
+  Language: en
+  All artifacts and documentation (specs, design, tasks, learning guides)
+  must be written in English. Chat with the author happens in Ukrainian.
+
+  Project: Windows desktop app for controlling a BLE LED strip (ELK-BLEDOM
+  controller, write characteristic 0000fff3-..., 9-byte 7E..EF commands).
+  Target OS: Windows 10/11 only (for now). Single strip now, multiple later.
+
+  Architecture (decided):
+  - Electron + React (Vite) UI: main window, tray popup with quick controls,
+    autostart toggle (app.setLoginItemSettings), light/dark theme, optional
+    accent color.
+  - Python sidecar service (bleak, WinRT under the hood) that owns BLE and
+    Windows integration: persistent connection to the strip, Night Light
+    sync (registry blob in CloudStore), turning the strip off on PC shutdown
+    and sleep. Electron spawns it and talks to it over JSON lines (stdin/stdout).
+  - Later phases: screen-color sync for video/games (Electron desktopCapturer),
+    device discovery and multiple strips, installer.
+
+  Existing code (legacy, on main): main.py (Night Light polling loop),
+  red_light_check/, turn_on/, turn_off/, find_mac.py, MAC in .env.
+  Known pain points: each command reconnects (5-25 s per connect),
+  Task Scheduler shutdown trigger fires after Bluetooth is already down,
+  launch via .bat files.
+
+  Author knows JavaScript/React well and some Python. Legacy code comments
+  and logs are in Ukrainian; service logs stay in Ukrainian.
+
+  Working mode: the author writes the Electron/React code herself to learn
+  Electron. For Electron changes, split tasks into small learning-sized
+  steps (30-60 min), provide tests up front and step-by-step guides that
+  explain why each API or pattern is used, instead of implementing the code.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
