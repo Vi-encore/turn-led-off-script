@@ -1,0 +1,91 @@
+# led-control Specification
+
+## Purpose
+
+Control a single LED strip with an ELK-BLEDOM controller: keep a connection to it and execute power, color and brightness commands quickly and reliably.
+
+## Requirements
+
+### Requirement: Persistent connection to the strip
+The service SHALL connect to the configured strip at startup and keep the connection open between commands instead of reconnecting for every command.
+
+#### Scenario: Two commands in a row
+- **WHEN** the strip is connected and the client sends "power on" and, a second later, "power off"
+- **THEN** both commands are sent over the same connection without reconnecting
+
+#### Scenario: Strip unavailable at startup
+- **WHEN** the service starts while the strip is unplugged or out of range
+- **THEN** the service keeps running, reports the `disconnected` state and keeps retrying the connection
+
+### Requirement: Automatic reconnection
+The service MUST detect a lost connection and retry connecting with an increasing delay (no more often than every 2 seconds and no less often than every 60 seconds) until the connection is restored or the service is stopped.
+
+#### Scenario: Strip unplugged and plugged back in
+- **WHEN** the connection dropped and the strip later becomes reachable again
+- **THEN** the service reconnects on its own and the state changes from `disconnected` to `connected` without user action
+
+### Requirement: Power commands
+The service SHALL be able to turn the strip on and off.
+
+#### Scenario: Power on
+- **WHEN** the client sends "power on" while the strip is connected
+- **THEN** the strip turns on and the client receives a successful response
+
+#### Scenario: Command without a connection
+- **WHEN** the client sends a command while the strip is not connected
+- **THEN** the service waits for a connection for at most 15 seconds and then returns the error `not_connected`
+
+### Requirement: Color
+The service SHALL set the strip color from R, G, B values in the range 0–255 each.
+
+#### Scenario: Valid color
+- **WHEN** the client sends the color (255, 120, 0)
+- **THEN** the strip shows that color
+
+#### Scenario: Value out of range
+- **WHEN** the client sends a color with a component of 300 or -1
+- **THEN** the service returns the error `invalid_params` and sends nothing to the strip
+
+### Requirement: Brightness
+The service SHALL set the strip brightness to an integer value from 0 to 100.
+
+#### Scenario: Brightness change
+- **WHEN** the client sends brightness 40
+- **THEN** the strip shines at 40% brightness
+
+#### Scenario: Invalid brightness
+- **WHEN** the client sends brightness 150
+- **THEN** the service returns the error `invalid_params`
+
+### Requirement: Coalescing rapid commands
+When the client sends many color or brightness commands in a row, the service MUST send at most 20 commands per second to the strip and MUST always send the most recent value it received.
+
+#### Scenario: Dragging a slider
+- **WHEN** the client sends 50 different brightness values within half a second
+- **THEN** commands reach the strip no more often than once every 50 ms, and the last of them carries the client's last value
+
+### Requirement: Known strip state
+The controller does not report its state, so the service SHALL keep the last sent state (power, color, brightness) and the connection state in memory and notify the client of every change.
+
+#### Scenario: State query
+- **WHEN** the client requests the state after "power on" and "color (0, 0, 255)"
+- **THEN** the response contains `power: on`, color (0, 0, 255) and the current connection state
+
+### Requirement: Remembering the last color and brightness
+The service SHALL persist the last color and brightness it successfully sent, so they survive a service or PC restart. Every time the strip is turned on, by a client or by Night Light sync, the service SHALL apply the remembered color and brightness right after the power-on command.
+
+#### Scenario: Night Light turns the strip on after a reboot
+- **WHEN** the last color set before the PC was shut down was (255, 140, 60) at brightness 60, and after a reboot Night Light turns the strip on
+- **THEN** the strip turns on with color (255, 140, 60) at brightness 60
+
+#### Scenario: Nothing remembered yet
+- **WHEN** the strip is turned on and no color or brightness has ever been sent
+- **THEN** the service sends only the power-on command and the strip keeps whatever color it had
+
+#### Scenario: Unreadable saved state
+- **WHEN** the saved state file is missing or corrupted
+- **THEN** the service starts normally, treats it as "nothing remembered" and logs a warning
+
+#### Scenario: State query after restart
+- **WHEN** the service restarts and the client requests the state
+- **THEN** the response contains the remembered color and brightness

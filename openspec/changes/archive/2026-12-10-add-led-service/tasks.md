@@ -46,7 +46,7 @@
 
 - [x] 8.1 Implement `power_events.py`: a hidden top-level window, `SetProcessShutdownParameters(0x3FF, 0)`, handling `WM_QUERYENDSESSION` (delay reason, power-off with a 4 s timeout, return `TRUE`) and `WM_POWERBROADCAST` (sleep: power-off with a 2 s timeout; wake: reconnect and re-check Night Light); verify that the service starts without errors and the log has an entry about the window being created
 - [x] 8.2 Shutdown check on the PC: start the service with `pythonw -m service`, turn the strip on, shut the PC down from Start; the strip must turn off, and after the PC is back on the log must contain entries for the shutdown signal and a successful command send. Repeat for restart
-- [ ] 8.3 Sleep check on the PC: put the PC to sleep with the strip on (strip turns off), wake it in the evening with Night Light active (strip turns on) and during the day (stays off)
+- [x] 8.3 Sleep check on the PC: put the PC to sleep with the strip on (strip turns off), wake it in the evening with Night Light active (strip turns on) and during the day (stays off)
 
 ## 9. Documentation
 
