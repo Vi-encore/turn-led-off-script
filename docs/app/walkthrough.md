@@ -175,12 +175,60 @@ The window speaks Ukrainian and English. Files: [i18n/](../../app/src/renderer/s
 
 ---
 
-## 7. Lifecycle: start, quit, one instance
+## 7. Tray and start with Windows
+
+Files: [tray.ts](../../app/src/main/tray.ts) (Electron glue), [trayIcon.ts](../../app/src/main/trayIcon.ts), [popupPosition.ts](../../app/src/main/popupPosition.ts), [trayMenu.ts](../../app/src/main/trayMenu.ts), [trayText.ts](../../app/src/main/trayText.ts), [autostart.ts](../../app/src/main/autostart.ts); in the window [Popup.tsx](../../app/src/renderer/src/Popup.tsx) and [AutostartToggle](../../app/src/renderer/src/components/AutostartToggle.tsx).
+
+The rule for this part: everything that *decides* something is a pure function with unit tests (which icon, which menu items, where the panel goes), and `TrayController` only hands the answers to Electron.
+
+### The icon is drawn in code
+
+The icon is a light bulb with three looks (`iconLook`): **on** (the glass filled with the strip's color inside the outline), **off** (the outline only), **offline** (a faded outline). `drawIcon` computes every pixel. The bulb is described with *signed distance functions*: for any point, a function returns how far it is from the shape's edge, negative inside. The glass is a circle smoothly joined (a "smooth minimum") to a neck that narrows downwards, plus a rectangle for the base. A point is on the outline when it is inside the glass but closer to its edge than the stroke width. Each pixel is sampled 4×4 times, and the share of samples that hit the shape becomes its opacity, which gives smooth edges without a graphics library. `encodePng` writes those pixels as a PNG (a signature, three chunks, each with a CRC, and the pixel rows compressed with `zlib`), and the icon gets three sizes, 16, 24 and 32 px, for 100 %, 150 % and 200 % display scaling.
+
+- **The color is shown at full strength** (`iconColor`): the icon shows *which* color, the strip shows how bright. A dark red is still clearly red in the tray.
+- **The ring's ink follows the taskbar**, not the app theme: Windows lets the taskbar be dark while apps are light. `nativeTheme.shouldUseDarkColorsForSystemIntegratedUI` tells which.
+- **Redrawn only when the look changes**, not on every brightness event while a slider moves.
+
+### The panel is the same page
+
+The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
+
+- **Position** ([`popupPosition`](../../app/src/main/popupPosition.ts)): centered on the icon, against the taskbar side of the work area (the screen minus the taskbar), clamped inside it. Works for a taskbar at any edge and on a second monitor with negative coordinates.
+- **Created on the first click, then kept**: later clicks only move and show it, so it opens instantly.
+- **Hiding:** on `blur` (click elsewhere), on Escape, or on a second icon click. The second click is tricky: clicking the icon first blurs the panel (it hides) and only then delivers the click (it would show again). So a click within 300 ms after a blur-hide is ignored.
+- **Escape uses `window.led.hidePopup()`, not `window.close()`.** Found in testing: when a page closes its own window, Electron destroys the window, and the `close` event cannot cancel that. The X button and Alt+F4 *can* be cancelled, which is what close-to-tray uses.
+
+### Menu and texts
+
+[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView` (connected, power, sync, autostart). The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
+
+### Close, quit, second launch
+
+- **Close button = hide.** The main window's `close` event is cancelled unless the app is quitting. The first time, a notification says the app is still in the tray (`trayHintShown` in settings.json remembers it).
+- **Quit only from the tray menu** (or when Windows ends the session). `window-all-closed` does nothing now, but the listener must exist: without one, Electron quits on its own.
+- **The main window always exists**, even when the app starts hidden: Windows' session-ending messages (section 8) arrive through a window.
+- **Second launch** shows and focuses the hidden window.
+
+### Start with Windows
+
+[`Autostart`](../../app/src/main/autostart.ts) registers a **Task Scheduler** task that starts the app with `--hidden` when the user signs in. At start, `startedHidden(process.argv)` decides whether to show the window.
+
+- **Why not Windows' startup apps list.** The first version used it (`app.setLoginItemSettings`, the "Run" registry key). Testing after a reboot showed Windows starts everything in that list about 40 s after the desktop appears, on purpose, so sign-in feels faster; OneDrive and our app started in the same second. Being in that list *is* the delay. A task with a *logon trigger* fires right at sign-in.
+- **The task**, written as XML by `taskXml` and registered with `schtasks /Create /XML`: logon trigger for this user only; runs as the user on their desktop (`InteractiveToken`, `LeastPrivilege`, no admin rights needed); priority 5 = normal (the task default 7 is *below* normal and would slow the app down); allowed on battery; no time limit (the default stops a task after 3 days).
+- **Task Scheduler is the source of truth**, not settings.json: the user can disable or delete the task there. `schtasks /Query /XML` reads it back; a disabled task has `<Enabled>false</Enabled>` in `<Settings>` (`taskEnabled`). Reading starts a process, so the value is cached for the tray menu and re-read whenever the window gets focus.
+- **Not visible in Settings → Apps → Startup.** That page shows the Run list and the Startup folder, not tasks. The hint under the switch in the window says so.
+- **Migration.** If the app finds its old Run-list entry at start (`migrateFromRunKey`), it removes it and creates the task instead, so it never starts twice.
+- **In a development checkout** the task runs `electron.exe <app folder> --hidden`, which runs `package.json`'s `main`, the last `npm run build`. A packaged app will register its own exe instead; `launchTarget` already handles both.
+- **What it does not fix:** after a reboot Windows has forgotten the strip, so the service must find it with a scan while the Bluetooth adapter is still reconnecting the keyboard, mouse and headphones. That took about 45 s in testing.
+
+---
+
+## 8. Lifecycle: start, quit, one instance
 
 File: [src/main/index.ts](../../app/src/main/index.ts).
 
-- **Single instance.** `app.requestSingleInstanceLock()` makes a second launch exit and focus the first window. Two apps would mean two services fighting over the strip's single Bluetooth connection.
-- **Quit.** `before-quit` cannot wait for async work, so the handler cancels the quit, awaits `supervisor.stop()`, and then calls `app.exit()`. No service process is left behind.
+- **Single instance.** `app.requestSingleInstanceLock()` makes a second launch exit and show the first app's window (even if it was hidden in the tray). Two apps would mean two services fighting over the strip's single Bluetooth connection.
+- **Quit** (from the tray menu, see section 7). `before-quit` cannot wait for async work, so the handler cancels the quit, awaits `supervisor.stop()`, and then calls `app.exit()`, removing the tray icon first. No service process is left behind.
 - **Windows shutdown** comes in two steps, and the app handles both:
   1. **`query-session-end`** (WM_QUERYENDSESSION, "may the session end?"). Windows asks the service first, because it raised its shutdown priority, and the service switches the strip off. Windows may then terminate the service at once. The first hardware test caught exactly that: the supervisor saw a "crash" and tried to start a new service in the middle of the shutdown. So on this event the app calls `supervisor.pauseRestarts()`, and a dying service is no longer restarted. If the shutdown gets cancelled (some other app refused it), no second step follows, and after 60 s `resumeRestarts()` brings the service back.
   2. **`session-end`** (WM_ENDSESSION, "the session is ending now"). The app closes the service's stdin and never kills it (see 3.3).
@@ -189,7 +237,7 @@ File: [src/main/index.ts](../../app/src/main/index.ts).
      - the supervisor recognizes the exit codes Windows uses for such kills (`0x40010004`, `0xC000013A`, see `WINDOWS_TERMINATED_EXIT_CODES` in [supervisor.ts](../../app/src/main/supervisor.ts)) and waits 60 s before restarting. If the PC really shuts down, the app is gone long before that.
 ---
 
-## 8. Tests
+## 9. Tests
 
 Run `npm test` in `app/`.
 
@@ -200,6 +248,7 @@ Run `npm test` in `app/`.
 | Restart/backoff/stop | `supervisor.test.ts` | Fake child, fake timers (minutes pass instantly) |
 | Settings, log | `settings.test.ts`, `logger.test.ts` | Temp folders |
 | Language choice | `language.test.ts` | Plain unit tests over system-language lists |
+| Tray icon, menu, panel position, autostart | `trayIcon.test.ts`, `trayMenu.test.ts`, `popupPosition.test.ts`, `autostart.test.ts` | Pure functions; the PNG test decodes the result with `zlib`; autostart uses a fake `app` and an in-memory fake `schtasks` |
 | IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
 | Real service | `serviceProcess.test.ts` | Starts `.venv` Python with a fake address; skipped without `.venv` |
 | UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |

@@ -13,6 +13,7 @@ until the writer has actually written it.
 """
 
 import asyncio
+import time
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -56,6 +57,8 @@ class LedConnection:
         min_delay: float = 2.0,
         max_delay: float = 60.0,
         write_interval: float = 0.05,
+        startup_retry_delay: float = 1.0,
+        startup_window: float = 120.0,
     ):
         self.address = address
         self.store = store
@@ -65,6 +68,16 @@ class LedConnection:
         self._min_delay = min_delay
         self._max_delay = max_delay
         self._write_interval = write_interval
+        # Right after the PC starts, the Bluetooth adapter is busy reconnecting
+        # keyboards, mice and headphones, and a scan or a connection fails a
+        # few times before it works. Waiting 2, 4, 8 s between those attempts
+        # only adds time, so until the first connection, and for at most
+        # `startup_window` seconds, retry after a short fixed pause. After
+        # that the growing delay applies, so a strip that is unplugged is not
+        # scanned for non-stop.
+        self._startup_retry_delay = startup_retry_delay
+        self._startup_window = startup_window
+        self._ever_connected = False
 
         # The controller never reports its state, so this is "what we last sent".
         self.power: bool | None = None
@@ -274,6 +287,7 @@ class LedConnection:
 
     async def _connection_loop(self) -> None:
         delay = self._min_delay
+        loop_started = time.monotonic()
         while True:
             if self.address is None:
                 self._retry_now.clear()
@@ -288,15 +302,26 @@ class LedConnection:
                 disconnected_callback=self._on_disconnected,
                 timeout=self._connect_timeout,
             )
+            attempt_started = time.monotonic()
             try:
                 await client.connect()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - bleak raises many kinds of errors here
-                log.warning("Не вдалося підключитися до %s: %s. Повтор через %.0f с", address, e, delay)
+                elapsed = time.monotonic() - attempt_started
+                starting = not self._ever_connected and time.monotonic() - loop_started < self._startup_window
+                wait = self._startup_retry_delay if starting else delay
+                log.warning(
+                    "Не вдалося підключитися до %s за %.1f с: %s. Повтор через %.0f с",
+                    address,
+                    elapsed,
+                    e or type(e).__name__,
+                    wait,
+                )
                 self._set_connection("disconnected")
-                await self._sleep_or_retry(delay)
-                delay = min(delay * 2, self._max_delay)
+                await self._sleep_or_retry(wait)
+                if not starting:
+                    delay = min(delay * 2, self._max_delay)
                 continue
 
             if self._lost.is_set() or address != self.address:
@@ -308,6 +333,10 @@ class LedConnection:
 
             self._client = client
             delay = self._min_delay
+            if not self._ever_connected:
+                log.info("Перше підключення: %.1f с від старту сервісу", time.monotonic() - loop_started)
+            self._ever_connected = True
+            log.info("Підключено за %.1f с", time.monotonic() - attempt_started)
             self._connected.set()
             self._set_connection("connected")
 

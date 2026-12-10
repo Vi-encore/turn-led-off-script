@@ -1,11 +1,17 @@
+import { execFile } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { app, BrowserWindow, ipcMain } from 'electron'
-import { Channels } from '@shared/api'
-import { registerIpc } from './ipc'
+import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
+import { Channels, type Language } from '@shared/api'
+import { Autostart, startedHidden } from './autostart'
+import { registerIpc, setNightLightSync } from './ipc'
+import { resolveLanguage } from './language'
 import { createFileLog } from './logger'
 import { resolvePython, spawnService } from './serviceProcess'
 import { SettingsStore } from './settings'
 import { Supervisor } from './supervisor'
+import { POPUP_SIZE, TrayController } from './tray'
+import { TRAY_TEXT } from './trayText'
 
 // Same folder the service logs to, so both logs sit side by side.
 const logDir = join(process.env.LOCALAPPDATA ?? app.getPath('userData'), 'LedStrip', 'logs')
@@ -19,6 +25,8 @@ const python = resolvePython(repoRoot)
 let mainWindow: BrowserWindow | null = null
 let settings: SettingsStore
 let supervisor: Supervisor
+let autostart: Autostart
+let tray: TrayController | null = null
 let quitting = false
 
 /**
@@ -50,14 +58,46 @@ function onSessionEnd(): void {
   void supervisor?.stop({ sessionEnding: true })
 }
 
-/** Send to every open window (later: the tray popup too). */
+/** Send to every open window (main window and tray panel). */
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send(channel, payload)
   }
 }
 
-function createWindow(): void {
+const preload = join(__dirname, '../preload/index.js')
+
+/** Same security settings for every window: see docs/app/walkthrough.md, section 5. */
+const webPreferences = {
+  preload,
+  // The page gets no Node.js and runs in Chromium's sandbox; it talks to
+  // us only through the `window.led` API from the preload.
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+}
+
+/** Both windows load the same page; `?view=popup` renders the tray panel. */
+function loadView(win: BrowserWindow, view: 'main' | 'popup'): void {
+  // Links must never open inside the app.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?view=${view}`)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
+  }
+}
+
+function currentLanguage(): Language {
+  return resolveLanguage(settings.current.language, app.getPreferredSystemLanguages())
+}
+
+/**
+ * The main window always exists, even when the app starts hidden in the
+ * tray: Windows' "session ending" messages arrive through a window, and the
+ * shutdown handling (see onQuerySessionEnd) depends on them.
+ */
+function createWindow(show: boolean): void {
   mainWindow = new BrowserWindow({
     width: 480,
     height: 680,
@@ -66,75 +106,173 @@ function createWindow(): void {
     show: false,
     autoHideMenuBar: true,
     title: 'LED Strip',
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      // The page gets no Node.js and runs in Chromium's sandbox; it talks to
-      // us only through the `window.led` API from the preload.
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences,
   })
-  mainWindow.once('ready-to-show', () => mainWindow?.show())
+  if (show) mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => (mainWindow = null))
   mainWindow.on('query-session-end', onQuerySessionEnd)
   mainWindow.on('session-end', onSessionEnd)
 
-  // Links must never open inside the app window.
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // The close button hides the window; the app keeps running in the tray.
+  mainWindow.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    mainWindow?.hide()
+    if (!settings.current.trayHintShown) {
+      tray?.showHint()
+      settings.update({ trayHintShown: true })
+    }
+  })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  loadView(mainWindow, 'main')
+}
+
+function showMainWindow(): void {
+  tray?.hidePopup()
+  if (!mainWindow) createWindow(true)
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function createPopup(): BrowserWindow {
+  const popup = new BrowserWindow({
+    ...POPUP_SIZE,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    title: 'LED Strip',
+    // No white flash before the page paints, in either theme.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17171a' : '#f4f4f6',
+    webPreferences,
+  })
+  // Alt+F4 on the panel: hide it instead, keep it for next time.
+  popup.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    popup.hide()
+  })
+  loadView(popup, 'popup')
+  return popup
 }
 
 function startService(): void {
   settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log)
   settings.load()
+  autostart = new Autostart({
+    app,
+    execPath: process.execPath,
+    user: `${process.env.USERDOMAIN}\\${process.env.USERNAME}`,
+    schtasks: (args) =>
+      new Promise((done) =>
+        execFile('schtasks.exe', args, { windowsHide: true }, (error, stdout, stderr) =>
+          done({ code: error ? Number(error.code ?? 1) || 1 : 0, stdout, stderr }),
+        ),
+      ),
+    // schtasks reads task definitions as UTF-16 with a byte-order mark.
+    writeTaskFile: async (xml) => {
+      const file = join(app.getPath('temp'), 'led-strip-autostart.xml')
+      await writeFile(file, '\ufeff' + xml, 'utf16le')
+      return file
+    },
+    log,
+  })
+  void autostart
+    .migrateFromRunKey()
+    .then(() => autostart.refresh())
+    .then(() => tray?.refresh())
+    .catch((e) => log(`autostart: ${(e as Error).message}`))
   supervisor = new Supervisor({
     // Called on every (re)start, so a restart picks up the latest settings.
     spawn: () => spawnService({ repoRoot, python, settings: settings.current }),
     onStatus: (status) => {
       log(`service status: ${JSON.stringify(status)}`)
       broadcast(Channels.serviceStatus, status)
+      tray?.refresh()
     },
-    onState: (state) => broadcast(Channels.state, state),
+    onState: (state) => {
+      broadcast(Channels.state, state)
+      tray?.refresh()
+    },
     log,
   })
-  // Read on every call, not cached: cheap, and always the current Windows list.
-  registerIpc(ipcMain, supervisor, settings, () => app.getPreferredSystemLanguages())
+  registerIpc(ipcMain, {
+    supervisor,
+    settings,
+    // Read on every call, not cached: cheap, and always the current Windows list.
+    systemLanguages: () => app.getPreferredSystemLanguages(),
+    autostart,
+    showMainWindow,
+    hidePopup: () => tray?.hidePopup(),
+    onLanguageChanged: (info) => {
+      broadcast(Channels.language, info)
+      tray?.refresh()
+    },
+  })
   log(`starting service: ${python} (settings ${JSON.stringify(settings.current)})`)
   log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
   supervisor.start()
 }
 
+function createTray(): void {
+  const report = (what: string) => (e: unknown) => log(`tray: ${what} failed: ${(e as Error)?.message ?? e}`)
+  tray = new TrayController({
+    text: () => TRAY_TEXT[currentLanguage()],
+    status: () => supervisor.status,
+    state: () => supervisor.state,
+    autostart: () => autostart.enabled,
+    createPopup,
+    log,
+    actions: {
+      openWindow: showMainWindow,
+      setPower: (on) => void supervisor.request('power', { on }).catch(report('power')),
+      setSync: (enabled) => void setNightLightSync(supervisor, settings, enabled).catch(report('sync')),
+      setAutostart: (enabled) =>
+        void autostart
+          .set(enabled)
+          .catch(report('autostart'))
+          .finally(() => tray?.refresh()),
+      quit: () => app.quit(),
+    },
+  })
+}
+
 // Two app instances would start two services fighting over the strip's
-// single Bluetooth connection. The second launch just focuses the first.
+// single Bluetooth connection. The second launch just shows the first.
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
-  })
+  app.on('second-instance', () => showMainWindow())
 
   void app.whenReady().then(() => {
     startService()
-    createWindow()
+    createTray()
+    const hidden = startedHidden(process.argv)
+    if (hidden) log('started by Windows at sign-in: staying in the tray')
+    createWindow(!hidden)
   })
 
-  app.on('window-all-closed', () => app.quit())
+  // Windows are hidden, not closed, so this only happens while quitting.
+  // The listener must exist: without it Electron quits on its own.
+  app.on('window-all-closed', () => {})
 
-  // Quit = stop the service first. before-quit can't be awaited, so cancel
-  // this quit, stop the service, then exit for real.
+  // Quit (tray menu) = stop the service first. before-quit can't be awaited,
+  // so cancel this quit, stop the service, then exit for real.
   app.on('before-quit', (event) => {
     if (quitting || !supervisor) return
     quitting = true
     event.preventDefault()
     log('app quitting, stopping service')
-    void supervisor.stop().finally(() => app.exit(0))
+    void supervisor.stop().finally(() => {
+      tray?.destroy()
+      app.exit(0)
+    })
   })
 }

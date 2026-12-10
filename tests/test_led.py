@@ -23,6 +23,7 @@ def make(strip, store, address=ADDR, **kw):
     kw.setdefault("max_delay", 0.05)
     kw.setdefault("write_interval", 0.0)
     kw.setdefault("connect_timeout", 0.5)
+    kw.setdefault("startup_window", 0)  # most tests check the normal backoff
     changes = []
     led = LedConnection(address, store, lambda: changes.append(led.snapshot()), client_factory=strip.factory, **kw)
     led.changes = changes
@@ -37,6 +38,28 @@ async def test_reconnects_after_failures_with_growing_delay(store):
     gaps = [b - a for a, b in zip(strip.attempts, strip.attempts[1:])]
     assert len(strip.attempts) == 3
     assert gaps[1] > gaps[0]  # 0.02 then 0.04
+    await led.stop()
+
+
+async def test_retries_quickly_until_the_first_connection(store):
+    strip = FakeStrip([OSError("busy"), OSError("busy"), OSError("busy"), True])
+    led = make(strip, store, min_delay=0.5, max_delay=1, startup_retry_delay=0.02, startup_window=60)
+    led.start()
+    await wait_until(lambda: led.connection == "connected")
+    gaps = [b - a for a, b in zip(strip.attempts, strip.attempts[1:])]
+    assert len(strip.attempts) == 4
+    assert max(gaps) < 0.3  # never the 0.5 s backoff
+    await led.stop()
+
+
+async def test_backoff_again_after_the_startup_window(store):
+    strip = FakeStrip([OSError("nope")] * 12 + [True])
+    led = make(strip, store, min_delay=0.05, max_delay=0.06, startup_retry_delay=0.005, startup_window=0.03)
+    led.start()
+    await wait_until(lambda: led.connection == "connected", timeout=3)
+    gaps = [b - a for a, b in zip(strip.attempts, strip.attempts[1:])]
+    assert gaps[0] < 0.03  # quick retry at first
+    assert gaps[-1] >= 0.04  # the regular backoff once the window is over
     await led.stop()
 
 

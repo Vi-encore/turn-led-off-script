@@ -1,3 +1,4 @@
+import pytest
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakDeviceNotFoundError
 
@@ -21,7 +22,8 @@ class FakeBleak:
         FakeBleak.instances.append(self)
 
     async def connect(self):
-        if isinstance(self.target, BLEDevice) and FakeBleak.unknown_to_windows:
+        # The direct attempt uses a bare BLEDevice (no name); a scanned one has a name.
+        if isinstance(self.target, BLEDevice) and self.target.name is None and FakeBleak.unknown_to_windows:
             raise BleakDeviceNotFoundError(ADDR, "not found")
         self.connected = True
 
@@ -29,9 +31,21 @@ class FakeBleak:
         self.writes.append(data)
 
 
+class FakeScanner:
+    found = True
+    calls: list[tuple[str, float]] = []
+
+    @classmethod
+    async def find_device_by_address(cls, address, timeout):
+        cls.calls.append((address, timeout))
+        return BLEDevice(address, "ELK-BLEDDM", {}) if cls.found else None
+
+
 def make(callback=None):
     FakeBleak.instances = []
-    return DirectFirstClient(ADDR, disconnected_callback=callback, timeout=7, client_class=FakeBleak)
+    FakeScanner.calls = []
+    FakeScanner.found = True
+    return DirectFirstClient(ADDR, disconnected_callback=callback, timeout=7, client_class=FakeBleak, scanner=FakeScanner)
 
 
 async def test_connects_directly_without_scanning():
@@ -48,8 +62,20 @@ async def test_falls_back_to_scanning_for_an_unknown_device():
     FakeBleak.unknown_to_windows = True
     client = make()
     await client.connect()
-    assert [type(i.target) for i in FakeBleak.instances] == [BLEDevice, str]
+    # Scan as its own step, then connect to the device the scan found.
+    assert FakeScanner.calls == [(ADDR, 7)]
+    assert len(FakeBleak.instances) == 2
+    assert FakeBleak.instances[1].target.name == "ELK-BLEDDM"
     assert FakeBleak.instances[1].connected
+
+
+async def test_scan_that_hears_nothing_reports_not_found():
+    FakeBleak.unknown_to_windows = True
+    client = make()
+    FakeScanner.found = False
+    with pytest.raises(BleakDeviceNotFoundError):
+        await client.connect()
+    assert len(FakeBleak.instances) == 1
 
 
 async def test_forwards_calls_to_the_connected_client():

@@ -41,12 +41,30 @@ async function wrap<T>(fn: () => T | Promise<T>): Promise<IpcResult<T>> {
  * here even though the service checks them too: the main process is the
  * trust boundary, and a clear `invalid_args` beats a round trip to Python.
  */
-export function registerIpc(
-  ipc: IpcMainLike,
-  supervisor: Supervisor,
-  settings: SettingsStore,
-  systemLanguages: () => readonly string[] = () => [],
-): void {
+/**
+ * Shared by the window and the tray menu: the service applies it now, and
+ * the setting is saved so the next (re)start passes `--no-night-light-sync`.
+ */
+export async function setNightLightSync(supervisor: Supervisor, settings: SettingsStore, enabled: boolean): Promise<LedState> {
+  const state = await supervisor.request('set_night_light_sync', { enabled })
+  settings.update({ nightLightSync: enabled })
+  return state
+}
+
+export interface IpcDeps {
+  supervisor: Supervisor
+  settings: SettingsStore
+  /** The Windows display-language list, read on every call. */
+  systemLanguages?: () => readonly string[]
+  autostart?: { refresh(): Promise<boolean>; set(enabled: boolean): Promise<boolean> }
+  showMainWindow?: () => void
+  hidePopup?: () => void
+  /** After a language change: tell every window and rebuild the tray. */
+  onLanguageChanged?: (info: LanguageInfo) => void
+}
+
+export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
+  const { supervisor, settings, systemLanguages = () => [], autostart, showMainWindow, hidePopup, onLanguageChanged } = deps
   const on = <A extends unknown[], T>(channel: string, fn: (...args: A) => T | Promise<T>) =>
     ipc.handle(channel, (_event, ...args) => wrap(() => fn(...(args as A))))
 
@@ -84,11 +102,9 @@ export function registerIpc(
     return state
   })
 
-  on(Channels.setNightLightSync, async (enabled: unknown) => {
+  on(Channels.setNightLightSync, (enabled: unknown) => {
     check(typeof enabled === 'boolean', 'enabled must be true or false')
-    const state = await supervisor.request('set_night_light_sync', { enabled: enabled as boolean })
-    settings.update({ nightLightSync: enabled as boolean })
-    return state
+    return setNightLightSync(supervisor, settings, enabled as boolean)
   })
 
   const languageInfo = (): LanguageInfo => {
@@ -105,6 +121,20 @@ export function registerIpc(
   on(Channels.setLanguage, (setting: unknown) => {
     check(LANGUAGE_SETTINGS.includes(setting as LanguageSetting), `setting must be one of ${LANGUAGE_SETTINGS.join(', ')}`)
     settings.update({ language: setting as LanguageSetting })
-    return languageInfo()
+    const info = languageInfo()
+    onLanguageChanged?.(info)
+    return info
   })
+
+  // Re-read every time: the user may have changed the task in Task Scheduler.
+  on(Channels.getAutostart, async (): Promise<boolean> => (autostart ? autostart.refresh() : false))
+
+  on(Channels.setAutostart, async (enabled: unknown): Promise<boolean> => {
+    check(typeof enabled === 'boolean', 'enabled must be true or false')
+    if (!autostart) throw new Error('autostart is not available')
+    return autostart.set(enabled as boolean)
+  })
+
+  on(Channels.showMainWindow, (): void => showMainWindow?.())
+  on(Channels.hidePopup, (): void => hidePopup?.())
 }

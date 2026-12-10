@@ -7,11 +7,11 @@ import { resolvePython, serviceArgs, spawnService } from './serviceProcess'
 
 describe('serviceArgs', () => {
   it('passes nothing extra by default, so .env still works', () => {
-    expect(serviceArgs({ address: null, nightLightSync: true, language: 'auto' })).toEqual(['-m', 'service'])
+    expect(serviceArgs({ address: null, nightLightSync: true, language: 'auto', trayHintShown: false })).toEqual(['-m', 'service'])
   })
 
   it('passes the address and the sync flag', () => {
-    expect(serviceArgs({ address: '12:34:56:78:9A:BC', nightLightSync: false, language: 'auto' })).toEqual([
+    expect(serviceArgs({ address: '12:34:56:78:9A:BC', nightLightSync: false, language: 'auto', trayHintShown: false })).toEqual([
       '-m',
       'service',
       '--address',
@@ -29,7 +29,7 @@ describe('resolvePython', () => {
 
   it('throws a readable error when python is missing', () => {
     expect(() =>
-      spawnService({ repoRoot: '.', python: 'Z:\\nope\\python.exe', settings: { address: null, nightLightSync: true, language: 'auto' } }),
+      spawnService({ repoRoot: '.', python: 'Z:\\nope\\python.exe', settings: { address: null, nightLightSync: true, language: 'auto', trayHintShown: false } }),
     ).toThrow(/Python not found at/)
   })
 })
@@ -48,7 +48,7 @@ describe.skipIf(!existsSync(python))('real service', () => {
         const child = spawnService({
           repoRoot,
           python,
-          settings: { address: '00:11:22:33:44:55', nightLightSync: false, language: 'auto' },
+          settings: { address: '00:11:22:33:44:55', nightLightSync: false, language: 'auto', trayHintShown: false },
           extraArgs: ['--no-power-events', '--data-dir', dir, '--log-dir', dir],
         })
         exitedProcess = child as unknown as { exitCode: number | null }

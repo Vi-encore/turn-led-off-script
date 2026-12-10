@@ -19,7 +19,7 @@ describe('SettingsStore', () => {
 
   it('saves and loads back', () => {
     new SettingsStore(file).update({ address: '12:34:56:78:9a:bc', nightLightSync: false })
-    expect(new SettingsStore(file).load()).toEqual({ address: '12:34:56:78:9A:BC', nightLightSync: false, language: 'auto' })
+    expect(new SettingsStore(file).load()).toEqual({ address: '12:34:56:78:9A:BC', nightLightSync: false, language: 'auto', trayHintShown: false })
     expect(existsSync(`${file}.tmp`)).toBe(false)
   })
 
@@ -39,11 +39,11 @@ describe('SettingsStore', () => {
   it('drops invalid fields individually', () => {
     new SettingsStore(file).update({})
     writeFileSync(file, JSON.stringify({ address: 'not-a-mac', nightLightSync: false, language: 'de' }))
-    expect(new SettingsStore(file).load()).toEqual({ address: null, nightLightSync: false, language: 'auto' })
+    expect(new SettingsStore(file).load()).toEqual({ address: null, nightLightSync: false, language: 'auto', trayHintShown: false })
   })
 
   it('writes readable JSON', () => {
     new SettingsStore(file).update({ nightLightSync: false })
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ address: null, nightLightSync: false, language: 'auto' })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ address: null, nightLightSync: false, language: 'auto', trayHintShown: false })
   })
 })

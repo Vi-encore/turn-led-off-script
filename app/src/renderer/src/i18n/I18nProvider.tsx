@@ -28,12 +28,19 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let live = true
+    let gotEvent = false
+    // Another window (or the tray panel) changed the language.
+    const off = window.led.onLanguage((i) => {
+      gotEvent = true
+      setInfo(i)
+    })
     window.led.getLanguage().then(
-      (i) => live && setInfo(i),
-      () => live && setInfo(FALLBACK),
+      (i) => live && !gotEvent && setInfo(i),
+      () => live && !gotEvent && setInfo(FALLBACK),
     )
     return () => {
       live = false
+      off()
     }
   }, [])
 

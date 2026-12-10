@@ -42,6 +42,13 @@ export interface Messages {
     choose: string
     chooseLabel(name: string): string
   }
+  autostart: {
+    title: string
+    hint: string
+  }
+  popup: {
+    openWindow: string
+  }
   language: {
     title: string
     /** The "follow Windows" option; `current` is the language name it means now. */

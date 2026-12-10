@@ -14,9 +14,14 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const current = { ...DEFAULT_SETTINGS }
   const update = vi.fn((patch: Partial<AppSettings>) => Object.assign(current, patch))
   const settings = { update, current } as unknown as SettingsStore
-  registerIpc(ipc, supervisor, settings, () => ['uk', 'en-US'])
+  let autostartOn = false
+  const autostart = { refresh: vi.fn(async () => autostartOn), set: vi.fn(async (v: boolean) => (autostartOn = v)) }
+  const showMainWindow = vi.fn()
+  const hidePopup = vi.fn()
+  const onLanguageChanged = vi.fn()
+  registerIpc(ipc, { supervisor, settings, systemLanguages: () => ['uk', 'en-US'], autostart, showMainWindow, hidePopup, onLanguageChanged })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
-  return { call, request, update, handlers }
+  return { call, request, update, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged }
 }
 
 describe('registerIpc', () => {
@@ -34,6 +39,10 @@ describe('registerIpc', () => {
         Channels.setNightLightSync,
         Channels.getLanguage,
         Channels.setLanguage,
+        Channels.getAutostart,
+        Channels.setAutostart,
+        Channels.showMainWindow,
+        Channels.hidePopup,
       ].sort(),
     )
   })
@@ -112,6 +121,33 @@ describe('registerIpc', () => {
       value: { setting: 'en', resolved: 'en', system: 'uk' },
     })
     expect(update).toHaveBeenCalledWith({ language: 'en' })
+  })
+
+  it('tells the app about a language change', async () => {
+    const { call, onLanguageChanged } = setup()
+    await call(Channels.setLanguage, 'en')
+    expect(onLanguageChanged).toHaveBeenCalledWith({ setting: 'en', resolved: 'en', system: 'uk' })
+  })
+
+  it('reads and changes autostart', async () => {
+    const { call, autostart } = setup()
+    expect(await call(Channels.getAutostart)).toEqual({ ok: true, value: false })
+    expect(await call(Channels.setAutostart, true)).toEqual({ ok: true, value: true })
+    expect(autostart.set).toHaveBeenCalledWith(true)
+    const bad = (await call(Channels.setAutostart, 'yes')) as { ok: false; error: { code: string } }
+    expect(bad.error.code).toBe('invalid_args')
+  })
+
+  it('shows the main window on request', async () => {
+    const { call, showMainWindow } = setup()
+    expect(await call(Channels.showMainWindow)).toEqual({ ok: true, value: undefined })
+    expect(showMainWindow).toHaveBeenCalled()
+  })
+
+  it('hides the tray panel on request', async () => {
+    const { call, hidePopup } = setup()
+    await call(Channels.hidePopup)
+    expect(hidePopup).toHaveBeenCalled()
   })
 
   it('rejects an unknown language setting without saving', async () => {

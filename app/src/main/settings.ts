@@ -8,9 +8,11 @@ export interface AppSettings {
   nightLightSync: boolean
   /** Window language; `auto` follows the Windows display-language list on every start. */
   language: LanguageSetting
+  /** The "still running in the tray" notification was shown once already. */
+  trayHintShown: boolean
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { address: null, nightLightSync: true, language: 'auto' }
+export const DEFAULT_SETTINGS: AppSettings = { address: null, nightLightSync: true, language: 'auto', trayHintShown: false }
 
 export const MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
 
@@ -23,6 +25,7 @@ function sanitize(raw: unknown): AppSettings {
     language: LANGUAGE_SETTINGS.includes(v.language as LanguageSetting)
       ? (v.language as LanguageSetting)
       : DEFAULT_SETTINGS.language,
+    trayHintShown: v.trayHintShown === true,
   }
 }
 

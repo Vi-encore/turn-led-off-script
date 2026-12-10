@@ -137,7 +137,7 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 
 ## 🖥 Electron App (new, branch `feat/electron-app`)
 
-A desktop window for the strip: connection status, power, color, brightness, Night Light sync and choosing the strip. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
+A desktop app for the strip: a window with connection status, power, color, brightness, Night Light sync and choosing the strip, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
 ### Prerequisites
 
@@ -163,7 +163,7 @@ The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use an
 
 | What | Where |
 | --- | --- |
-| App settings (chosen strip, sync on/off, language) | `%APPDATA%\led-strip-app\settings.json` |
+| App settings (chosen strip, sync on/off, language, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` |
 | App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
 | How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
 
@@ -171,7 +171,16 @@ The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use an
 - Some laptop/PC adapters (Realtek Wi-Fi/Bluetooth combos) cannot open a new BLE connection while Bluetooth headphones are *playing* audio. Pause the audio for a few seconds and the service connects on its next attempt. An existing connection keeps working while audio plays.
 - Make sure the phone app is not connected to the strip: it accepts one connection at a time.
 
-> **For now, keep the window open (minimized is fine).** Closing it quits the app and stops the service, so Night Light sync and switching the strip off at PC shutdown stop working until the app is started again. The next step (tray icon + autostart) removes this limitation.
+**Tray.** The app lives in the notification area:
+- The icon is a light bulb: filled with the strip's color when it is on, only the outline when it is off, a faded outline without a connection.
+- Left click opens a small panel with power, brightness, color and Night Light sync. It hides when you click elsewhere or press Escape.
+- Right click opens a menu: open the window, turn the strip on/off, Night Light sync, start with Windows, quit.
+- The window's close button only hides the window; the service keeps running. Quit from the tray menu.
+
+**Start with Windows.** Off by default; turn it on with the switch in the window or in the tray menu. The app then starts right at sign-in, straight into the tray, without a window.
+- It is started by a **Task Scheduler** task (`LED Strip autostart (<user>)`), not by Windows' list of startup apps: that list is started about 40 s after sign-in on purpose. Because of this, **the app is not shown in Settings → Apps → Startup**. Turn it off with the app's switch, or disable the task in Task Scheduler.
+- In this development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code. A packaged app (later) will not need this.
+- After a reboot, finding the strip can take up to a minute while Bluetooth reconnects your other devices.
 
 ## 🔮 Future Roadmap (Electron App)
 

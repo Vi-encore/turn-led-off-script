@@ -151,6 +151,16 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 }
 .devices li.likely { border-color: var(--accent); }
 
+.button.wide { width: 100%; padding: 8px 12px; }
+
+/* Tray panel: a frameless window, so the page draws its own edge, and
+   everything is a little tighter to fit 320 px. */
+[data-view='popup'] body { overflow: hidden; }
+[data-view='popup'] #root { height: 100vh; border: 1px solid var(--border); }
+[data-view='popup'] .app { gap: 8px; padding: 10px; }
+[data-view='popup'] .card { padding: 10px 12px; gap: 8px; }
+[data-view='popup'] .picker .react-colorful { height: 110px; }
+
 /* Toasts */
 .toasts { position: fixed; left: 16px; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; }
 .toast {

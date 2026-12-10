@@ -12,12 +12,19 @@ address alone. Passing bleak a BLEDevice instead of an address string skips
 the scan. For an address Windows has never seen, it raises
 BleakDeviceNotFoundError; then we fall back to the usual scan-then-connect,
 which also teaches Windows the device for next time.
+
+The fallback scans first and connects second, as two steps with their own
+log lines and timings, instead of handing bleak the address string (which
+does both inside one timeout). Testing after reboots showed both kinds of
+failure: a scan that hears nothing, and a scan that finds the strip quickly
+followed by a connection that hangs. The log now tells them apart.
 """
 
 import logging
+import time
 from typing import Any, Callable
 
-from bleak import BleakClient
+from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakDeviceNotFoundError
 
@@ -40,11 +47,13 @@ class DirectFirstClient:
         disconnected_callback: Callable[[Any], None] | None = None,
         timeout: float = 10.0,
         client_class: Callable[..., Any] = BleakClient,
+        scanner: Any = BleakScanner,
     ):
         self.address = address
         self._callback = disconnected_callback
         self._timeout = timeout
         self._client_class = client_class
+        self._scanner = scanner
         self._inner = self._make(BLEDevice(address, None, None))
 
     def _make(self, target: Any) -> Any:
@@ -59,7 +68,13 @@ class DirectFirstClient:
             await self._inner.connect()
         except BleakDeviceNotFoundError:
             log.info("Windows ще не знає %s, шукаю стрічку сканером", self.address)
-            self._inner = self._make(self.address)
+            started = time.monotonic()
+            # Returns as soon as the strip's advertisement is heard.
+            device = await self._scanner.find_device_by_address(self.address, timeout=self._timeout)
+            if device is None:
+                raise BleakDeviceNotFoundError(self.address, f"Device with address {self.address} was not found.")
+            log.info("Стрічку знайдено сканером за %.1f с, підключаюся", time.monotonic() - started)
+            self._inner = self._make(device)
             await self._inner.connect()
 
     def __getattr__(self, name: str) -> Any:

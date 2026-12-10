@@ -111,6 +111,8 @@ loop:
 
 **Why an increasing delay (exponential backoff)?** If the strip is unplugged for the night, retrying every 2 seconds would spam the Bluetooth stack and the log for hours. Doubling the delay up to 60 s keeps quick recovery after short glitches and stays quiet during long outages.
 
+**Except right after start.** Reboot tests showed that right after sign-in the Bluetooth adapter is busy reconnecting the keyboard, mouse and headphones, and the first one or two attempts fail. The 2 s, 4 s, 8 s pauses between them only added time. So until the first successful connection, and for at most 2 minutes, the service retries after 1 s (`startup_retry_delay`, `startup_window`). After that the normal backoff applies, so a strip that is unplugged at startup is not scanned for non-stop. Every attempt now logs how long it took, and the first connection logs the time since the service started.
+
 **How a lost connection is detected.** Two ways, both setting the `_lost` event: bleak calls `disconnected_callback` when Windows reports the link is gone, and the writer sets it when a write fails. Using one event for both means one code path for cleanup and reconnect.
 
 **`retry_now()` vs `reconnect_now()`.** `retry_now` skips the current backoff wait but keeps a working connection (used at shutdown: "if you are waiting, try now"). `reconnect_now` also drops the current connection (used after sleep, when the old link is almost certainly dead even if Windows has not noticed yet). It only drops a connection that is *established*: if an attempt is already in progress when the PC wakes, aborting it would just restart the slow search for the strip.
@@ -182,7 +184,9 @@ The Service is glue. It owns the components, turns request lines into method cal
 
 By default bleak on Windows first scans for the strip's advertisement and only then connects. On Wi-Fi/Bluetooth combo adapters (this PC has a Realtek one), the scan is the weak step. While Bluetooth headphones are connected, the adapter hears few or no advertisements, and the connection attempt fails with "Device ... was not found", although the strip is right there.
 
-Windows remembers every BLE device it has seen, so it can connect by address alone. `DirectFirstClient` gives bleak a `BLEDevice` built from the address, which makes bleak skip the scan. If Windows has never seen the address, bleak raises `BleakDeviceNotFoundError`; then the client falls back to the usual scan-and-connect, which also teaches Windows the device for next time.
+Windows remembers every BLE device it has seen, so it can connect by address alone. `DirectFirstClient` gives bleak a `BLEDevice` built from the address, which makes bleak skip the scan. If Windows has never seen the address, bleak raises `BleakDeviceNotFoundError`; then the client falls back to scanning, which also teaches Windows the device for next time. After a reboot Windows has forgotten it, so this happens on every first start.
+
+The fallback is two separate steps: `BleakScanner.find_device_by_address` (it returns as soon as the strip's advertisement is heard), then a connection to the device it found. Handing bleak the address string would do both inside one timeout. Reboot logs showed both kinds of failure, a scan that hears nothing for 15 s and a scan that finds the strip quickly followed by a connection that hangs, and with two steps the log tells them apart ("Стрічку знайдено сканером за … с").
 
 There is one limit no code can fix: while headphones are actually *playing* audio, the adapter does not establish new BLE connections at all. An existing connection keeps working, which is one more reason the service keeps the connection open instead of reconnecting per command.
 

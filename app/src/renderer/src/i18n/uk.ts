@@ -43,6 +43,13 @@ export const uk: Messages = {
     choose: 'Вибрати',
     chooseLabel: (name) => `Вибрати ${name}`,
   },
+  autostart: {
+    title: 'Запускати з Windows',
+    hint: 'Після входу в систему застосунок одразу з’являється в треї, без вікна. Він запускається через Планувальник завдань, тому в списку «Автозавантаження» Windows його не видно.',
+  },
+  popup: {
+    openWindow: 'Відкрити вікно',
+  },
   language: {
     title: 'Мова',
     system: (current) => `Як у системі (${current})`,

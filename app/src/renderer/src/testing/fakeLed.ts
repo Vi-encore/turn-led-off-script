@@ -25,6 +25,8 @@ export function installFakeLed(
 ) {
   const stateListeners = new Set<(s: LedState) => void>()
   const statusListeners = new Set<(s: ServiceStatus) => void>()
+  const languageListeners = new Set<(i: LanguageInfo) => void>()
+  let autostart = false
   const led = {
     getState: vi.fn(async () => (initial.state === undefined ? sampleState() : initial.state)),
     getServiceStatus: vi.fn(async () => initial.status ?? ({ kind: 'ready' } as ServiceStatus)),
@@ -36,6 +38,11 @@ export function installFakeLed(
     setNightLightSync: vi.fn(async () => sampleState()),
     getLanguage: vi.fn(async () => languageInfo(initial.language ?? 'auto')),
     setLanguage: vi.fn(async (setting: LanguageSetting) => languageInfo(setting)),
+    onLanguage: (l: (i: LanguageInfo) => void) => (languageListeners.add(l), () => languageListeners.delete(l)),
+    getAutostart: vi.fn(async () => autostart),
+    setAutostart: vi.fn(async (enabled: boolean) => (autostart = enabled)),
+    showMainWindow: vi.fn(async () => {}),
+    hidePopup: vi.fn(async () => {}),
     onState: (l: (s: LedState) => void) => (stateListeners.add(l), () => stateListeners.delete(l)),
     onServiceStatus: (l: (s: ServiceStatus) => void) => (statusListeners.add(l), () => statusListeners.delete(l)),
   } satisfies LedApi
@@ -44,6 +51,9 @@ export function installFakeLed(
     led,
     emitState: (s: LedState) => stateListeners.forEach((l) => l(s)),
     emitStatus: (s: ServiceStatus) => statusListeners.forEach((l) => l(s)),
+    emitLanguage: (i: LanguageInfo) => languageListeners.forEach((l) => l(i)),
+    /** Windows' startup list changed outside the app. */
+    setSystemAutostart: (enabled: boolean) => (autostart = enabled),
   }
 }
 

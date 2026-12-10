@@ -1,3 +1,4 @@
+import { AutostartToggle } from './components/AutostartToggle'
 import { BrightnessControl } from './components/BrightnessControl'
 import { ColorControl } from './components/ColorControl'
 import { DevicePanel } from './components/DevicePanel'
@@ -5,27 +6,20 @@ import { LanguageSelect } from './components/LanguageSelect'
 import { NightLightRow } from './components/NightLightRow'
 import { PowerToggle } from './components/PowerToggle'
 import { StatusHeader } from './components/StatusHeader'
-import { I18nProvider, useI18n } from './i18n/I18nProvider'
-import { describeStatus, errorMessage } from './lib/status'
-import { useLed } from './lib/useLed'
-import { useToasts } from './lib/useToasts'
+import { Toasts } from './components/Toasts'
+import { I18nProvider } from './i18n/I18nProvider'
+import { useControls } from './lib/useControls'
 
 export function App() {
   return (
     <I18nProvider>
-      <Controls />
+      <MainWindow />
     </I18nProvider>
   )
 }
 
-function Controls() {
-  const { t } = useI18n()
-  const { service, state } = useLed()
-  const { toasts, show } = useToasts()
-  const status = describeStatus(service, state, t)
-  const disabled = !status.controlsEnabled
-  const serviceReady = service.kind === 'ready'
-  const onError = (e: unknown) => show(errorMessage(e, t))
+function MainWindow() {
+  const { state, status, toasts, onError, disabled, serviceReady } = useControls()
 
   return (
     <main className="app">
@@ -35,14 +29,9 @@ function Controls() {
       <BrightnessControl brightness={state?.brightness ?? null} disabled={disabled} onError={onError} />
       <NightLightRow nightLight={state?.night_light ?? null} serviceReady={serviceReady} onError={onError} />
       <DevicePanel address={state?.address ?? null} serviceReady={serviceReady} onError={onError} />
+      <AutostartToggle onError={onError} />
       <LanguageSelect onError={onError} />
-      <div className="toasts" aria-live="assertive">
-        {toasts.map((t) => (
-          <div key={t.id} className="toast" role="alert">
-            {t.text}
-          </div>
-        ))}
-      </div>
+      <Toasts toasts={toasts} />
     </main>
   )
 }

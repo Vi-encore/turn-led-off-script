@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { Channels, type LedApi, type LedError, type ServiceStatus } from '@shared/api'
 import type { IpcResult } from '@shared/ipcResult'
+import type { LanguageInfo } from '@shared/api'
 import type { LedState } from '@shared/protocol'
 
 /**
@@ -40,6 +41,11 @@ const led: LedApi = {
   setNightLightSync: (enabled) => invoke(Channels.setNightLightSync, enabled),
   getLanguage: () => invoke(Channels.getLanguage),
   setLanguage: (setting) => invoke(Channels.setLanguage, setting),
+  onLanguage: (listener) => subscribe<LanguageInfo>(Channels.language, listener),
+  getAutostart: () => invoke(Channels.getAutostart),
+  setAutostart: (enabled) => invoke(Channels.setAutostart, enabled),
+  showMainWindow: () => invoke(Channels.showMainWindow),
+  hidePopup: () => invoke(Channels.hidePopup),
   onState: (listener) => subscribe<LedState>(Channels.state, listener),
   onServiceStatus: (listener) => subscribe<ServiceStatus>(Channels.serviceStatus, listener),
 }

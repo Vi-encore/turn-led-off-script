@@ -43,6 +43,13 @@ export const en: Messages = {
     choose: 'Choose',
     chooseLabel: (name) => `Choose ${name}`,
   },
+  autostart: {
+    title: 'Start with Windows',
+    hint: 'After you sign in, the app starts in the tray, without a window. It is started by Task Scheduler, so it is not listed in Windows’ Startup apps.',
+  },
+  popup: {
+    openWindow: 'Open window',
+  },
   language: {
     title: 'Language',
     system: (current) => `System default (${current})`,

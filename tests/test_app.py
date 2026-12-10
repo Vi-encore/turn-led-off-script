@@ -196,7 +196,7 @@ async def test_startup_power_on_waits_for_a_slow_connection(tmp_path):
     strip = FakeStrip([OSError("not yet")] * 3)
     led = LedConnection(
         ADDR, StateStore(tmp_path / "s.json"), client_factory=strip.factory,
-        write_interval=0.0, min_delay=0.15, max_delay=0.15, connect_timeout=0.3,
+        write_interval=0.0, min_delay=0.15, max_delay=0.15, connect_timeout=0.3, startup_window=0,
     )
     service = Service(ListWriter(), led, night_light=FakeNightLight(active=True))
     service.start()

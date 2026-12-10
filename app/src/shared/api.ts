@@ -49,6 +49,18 @@ export interface LedApi {
   setNightLightSync(enabled: boolean): Promise<LedState>
   getLanguage(): Promise<LanguageInfo>
   setLanguage(setting: LanguageSetting): Promise<LanguageInfo>
+  /** The language changed (in this or another window). */
+  onLanguage(listener: (info: LanguageInfo) => void): () => void
+  /** Whether Windows starts the app at sign-in. */
+  getAutostart(): Promise<boolean>
+  setAutostart(enabled: boolean): Promise<boolean>
+  /** Show and focus the main window (from the tray panel). */
+  showMainWindow(): Promise<void>
+  /**
+   * Hide the tray panel. Not `window.close()`: a page that closes itself
+   * destroys its window in Electron, and the close cannot be cancelled.
+   */
+  hidePopup(): Promise<void>
   onState(listener: (state: LedState) => void): () => void
   onServiceStatus(listener: (status: ServiceStatus) => void): () => void
 }
@@ -71,6 +83,11 @@ export const Channels = {
   setNightLightSync: 'led:set-night-light-sync',
   getLanguage: 'app:get-language',
   setLanguage: 'app:set-language',
+  language: 'app:language',
+  getAutostart: 'app:get-autostart',
+  setAutostart: 'app:set-autostart',
+  showMainWindow: 'app:show-main-window',
+  hidePopup: 'app:hide-popup',
   state: 'led:state',
   serviceStatus: 'led:service-status',
 } as const

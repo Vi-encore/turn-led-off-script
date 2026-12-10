@@ -123,4 +123,24 @@ describe('App', () => {
     await act(async () => {})
     expect(screen.getByText('Connected')).toBeTruthy()
   })
+
+  it('start with Windows: shows and changes what Windows reports', async () => {
+    const fake = await renderApp()
+    const toggle = screen.getByRole('switch', { name: 'Запускати з Windows' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    await act(async () => {
+      fireEvent.click(toggle)
+    })
+    expect(fake.led.setAutostart).toHaveBeenCalledWith(true)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('start with Windows: re-reads when the window gets focus', async () => {
+    const fake = await renderApp()
+    fake.setSystemAutostart(true)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(screen.getByRole('switch', { name: 'Запускати з Windows' }).getAttribute('aria-checked')).toBe('true')
+  })
 })
