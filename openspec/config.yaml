@@ -5,20 +5,22 @@ context: |
   All artifacts and documentation (specs, design, tasks, learning guides)
   must be written in English. Chat with the author happens in Ukrainian.
 
-  Project: Windows desktop app for controlling a BLE LED strip (ELK-BLEDOM
+  Project: Windows desktop app for controlling BLE LED strips (ELK-BLEDOM
   controller, write characteristic 0000fff3-..., 9-byte 7E..EF commands).
-  Target OS: Windows 10/11 only (for now). Single strip now, multiple later.
+  Target OS: Windows 10/11 only (for now). Several strips, optionally in
+  groups; one strip is the default and the window then has no tabs.
 
   Architecture (decided):
-  - Electron + React (Vite) UI: main window, tray popup with quick controls,
-    autostart toggle (app.setLoginItemSettings), light/dark theme, optional
-    accent color.
+  - Electron + React (Vite) UI: main window with tabs per group/strip and a
+    "My strips" section, tray popup with quick controls, autostart through a
+    Task Scheduler logon task, light/dark theme (accent color later).
   - Python sidecar service (bleak, WinRT under the hood) that owns BLE and
-    Windows integration: persistent connection to the strip, Night Light
-    sync (registry blob in CloudStore), turning the strip off on PC shutdown
-    and sleep. Electron spawns it and talks to it over JSON lines (stdin/stdout).
-  - Later phases: screen-color sync for video/games (Electron desktopCapturer),
-    device discovery and multiple strips, installer.
+    Windows integration: a persistent connection to every strip, Night Light
+    sync (registry blob in CloudStore), turning strips off on PC shutdown
+    and sleep. Electron spawns it and talks to it over JSON lines (stdin/stdout,
+    protocol v2: the app sends its strips and groups with `configure`).
+  - Later phases: installer (packaged exe), screen-color sync for video/games
+    (Electron desktopCapturer).
 
   Legacy scripts (main.py Night Light polling loop, red_light_check/,
   turn_on/, turn_off/, find_mac.py) were removed on feat/electron-app;
