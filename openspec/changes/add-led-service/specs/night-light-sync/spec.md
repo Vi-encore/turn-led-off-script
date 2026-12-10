@@ -17,12 +17,20 @@ When sync is enabled, the service SHALL turn the strip on when Night Light goes 
 - **WHEN** sync is enabled and Windows Night Light turns off
 - **THEN** within 5 seconds the service sends "power off" to the strip
 
-### Requirement: No action at startup
-The service MUST record the Night Light state at startup or when sync is enabled and MUST NOT change the strip state based on that initial state alone.
+### Requirement: Startup behavior
+At startup, if sync is enabled and Night Light is already active, the service SHALL turn the strip on, waiting up to 2 minutes for the connection. The service MUST NOT turn the strip off at startup, so a strip turned on with the remote stays on. Enabling sync at runtime only records the current state and sends nothing.
 
-#### Scenario: Starting in the evening
-- **WHEN** the service starts while Night Light is already on
-- **THEN** the service sends no commands to the strip until Night Light changes state
+#### Scenario: PC started in the evening
+- **WHEN** the service starts, sync is enabled and Night Light is already active
+- **THEN** the service turns the strip on with the remembered color and brightness
+
+#### Scenario: PC started during the day with the strip on from the remote
+- **WHEN** the service starts while Night Light is inactive
+- **THEN** the service sends no commands to the strip, and the strip stays as it is
+
+#### Scenario: Sync disabled at startup
+- **WHEN** the service starts with sync disabled while Night Light is active
+- **THEN** the service sends no commands to the strip
 
 ### Requirement: Controlling sync
 The service SHALL let the client enable and disable sync at runtime and report the current Night Light state. Sync is enabled by default.

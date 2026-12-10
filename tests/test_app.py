@@ -156,15 +156,51 @@ async def test_night_light_transitions(env):
     assert writer.events("state")[-1]["night_light"]["active"] is False
 
 
-async def test_no_action_for_initial_night_light_state(tmp_path):
+async def _start_with(tmp_path, *, night_active, sync=True, remembered=None):
     strip = FakeStrip()
-    led = LedConnection(ADDR, StateStore(tmp_path / "s.json"), client_factory=strip.factory, write_interval=0.0)
-    service = Service(ListWriter(), led, night_light=FakeNightLight(active=True))
+    store = StateStore(tmp_path / "s.json")
+    if remembered:
+        store.color, store.brightness = remembered
+    led = LedConnection(ADDR, store, client_factory=strip.factory, write_interval=0.0, min_delay=0.01)
+    service = Service(ListWriter(), led, night_light=FakeNightLight(active=night_active), sync_enabled=sync)
     service.start()
     await wait_until(lambda: led.connection == "connected")
+    return service, strip
+
+
+async def test_evening_start_turns_strip_on_with_remembered_color(tmp_path):
+    service, strip = await _start_with(tmp_path, night_active=True, remembered=((255, 140, 60), 60))
+    await wait_until(lambda: len(strip.writes) == 3)
+    assert strip.data == [bledom.power(True), bledom.color(255, 140, 60), bledom.brightness(60)]
+    await service.close()
+
+
+async def test_daytime_start_sends_nothing(tmp_path):
+    # A strip switched on with the remote must stay on: never power off at startup.
+    service, strip = await _start_with(tmp_path, night_active=False)
     await asyncio.sleep(0.05)
-    assert service.night_active is True
     assert strip.writes == []
+    await service.close()
+
+
+async def test_start_with_sync_disabled_sends_nothing(tmp_path):
+    service, strip = await _start_with(tmp_path, night_active=True, sync=False)
+    await asyncio.sleep(0.05)
+    assert strip.writes == []
+    await service.close()
+
+
+async def test_startup_power_on_waits_for_a_slow_connection(tmp_path):
+    # Connection takes longer than the regular 0.3 s request timeout,
+    # but the startup power-on must still go through.
+    strip = FakeStrip([OSError("not yet")] * 3)
+    led = LedConnection(
+        ADDR, StateStore(tmp_path / "s.json"), client_factory=strip.factory,
+        write_interval=0.0, min_delay=0.15, max_delay=0.15, connect_timeout=0.3,
+    )
+    service = Service(ListWriter(), led, night_light=FakeNightLight(active=True))
+    service.start()
+    await wait_until(lambda: strip.data == [bledom.power(True)], timeout=3)
     await service.close()
 
 

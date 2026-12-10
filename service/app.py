@@ -25,6 +25,9 @@ log = logging.getLogger(__name__)
 
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SYSTEM_POWER_OFF_TIMEOUT = 4.0
+# Bluetooth is often slow right after Windows boots; the usual 15 s would
+# withdraw the request before the strip is even reachable.
+STARTUP_POWER_ON_TIMEOUT = 120.0
 
 
 class Service:
@@ -65,11 +68,15 @@ class Service:
         self.led.start()
         if self.night_light is not None:
             self.night_light.start()
-            # Remember the state we start with but do not act on it (spec:
-            # "no action at startup"); only later transitions move the strip.
             self.night_active = self.night_light.current
         self.writer.write(protocol.event("ready", {"protocol": protocol.PROTOCOL_VERSION}))
         self.emit_state()
+        # Startup only ever turns the strip ON (spec: "startup behavior"). The
+        # strip was turned off when the PC shut down, so an evening start would
+        # otherwise stay dark; never turning it off keeps a strip switched on
+        # with the remote untouched.
+        if self.sync_enabled and self.night_active and self.led.address is not None:
+            self._spawn(self._set_power_logged(True, "старт", STARTUP_POWER_ON_TIMEOUT))
 
     async def wait_stopped(self) -> None:
         await self._stopped.wait()

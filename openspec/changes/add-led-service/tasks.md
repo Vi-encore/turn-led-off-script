@@ -8,7 +8,7 @@
 ## 2. BLEDOM commands
 
 - [x] 2.1 Implement `bledom.py` (power, color, brightness, range checks) with unit tests for exact bytes and range errors; verify that `pytest tests/test_bledom.py` passes
-- [ ] 2.2 Write a one-off script `scripts/try_commands.py` that connects to the strip and sends red, green, blue and brightness 100 → 20 → 100 in turn; verify visually on the strip and, if the formats do not match, fix `bledom.py` together with its tests
+- [x] 2.2 Write a one-off script `scripts/try_commands.py` that connects to the strip and sends red, green, blue and brightness 100 → 20 → 100 in turn; verify visually on the strip and, if the formats do not match, fix `bledom.py` together with its tests
 
 ## 3. Protocol
 
@@ -28,7 +28,7 @@
 - [x] 5.1 Implement `app.py` handling `get_state`, `power`, `set_color`, `set_brightness`, `set_device`, `shutdown`, and `__main__.py` with `--address`, `--log-dir`, `--data-dir` and `.env` loading; verify with dispatch tests (fake connection), including `no_device` without an address
 - [x] 5.2 Set up logging (1 MB × 3 rotation, `%LOCALAPPDATA%\LedStrip\logs`, stderr) and the `ready` event with `protocol: 1`; verify by running `.venv\Scripts\python -m service` that the first line is `ready` and the log file appears
 - [x] 5.3 Exit on `shutdown` and on stdin close (waiting for an in-progress strip power-off); verify from a terminal that Ctrl+Z, Enter ends the process within 3 s
-- [ ] 5.4 Hardware check from a terminal: manually send `power`, `set_color`, `set_brightness`, `get_state`; confirm that after the first connection commands execute in under a second, and that after unplugging and re-plugging the strip the service reconnects on its own
+- [x] 5.4 Hardware check from a terminal: manually send `power`, `set_color`, `set_brightness`, `get_state`; confirm that after the first connection commands execute in under a second, and that after unplugging and re-plugging the strip the service reconnects on its own
 
 ## 6. Device discovery
 
@@ -38,7 +38,9 @@
 
 - [x] 7.1 Move the byte-23 check into `parse_night_light()` with tests for "on" values (`0x10`, `0x13`), "off", a too-short value and empty data; verify that `pytest tests/test_night_light.py` passes
 - [x] 7.2 Implement the watcher (`RegNotifyChangeKeyValue`, 30 s timeout, 4 s polling fallback) and the "act only on transitions" logic in `app.py` together with the `set_night_light_sync` command; verify with a transition test in `app` (fake watcher, including the initial state and disabled sync)
-- [ ] 7.3 PC check: toggle Night Light manually in Windows settings; the strip must change state within 5 seconds with the remembered color and brightness, and the client must receive an event with the Night Light state
+- [x] 7.3 PC check: toggle Night Light manually in Windows settings; the strip must change state within 5 seconds with the remembered color and brightness, and the client must receive an event with the Night Light state
+- [x] 7.4 Startup behavior: turn the strip on at startup when sync is enabled and Night Light is active (120 s connection wait), never turn it off at startup; verify with tests for an evening start (power then remembered color/brightness), a daytime start and disabled sync (nothing sent), and a slow connection at boot
+- [ ] 7.5 PC check: with Night Light active and the strip off, start the service (`pythonw -m service`); the strip must turn on with the remembered color. Repeat during the day with the strip on from the remote: it must stay on
 
 ## 8. PC shutdown and sleep
 

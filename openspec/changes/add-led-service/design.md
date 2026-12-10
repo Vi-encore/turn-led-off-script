@@ -86,6 +86,8 @@ A client request completes once its value has actually been written to the chara
 
 The "act only on transitions" logic (as in `main.py`) lives in `app`, not in the watcher, so turning sync off does not stop Night Light state updates for the UI.
 
+Startup is the one exception to "transitions only", and it only ever turns the strip **on**. Reason: the service now turns the strip off on every PC shutdown, so without this a PC started in the evening would leave the strip dark until the next evening. Never turning it *off* at startup keeps a strip switched on with the remote untouched. The startup power-on waits up to 120 s instead of the usual 15 s, because Bluetooth is often slow right after Windows boots.
+
 ### 6. PC shutdown and sleep: hidden window
 
 Why it fails today: Task Scheduler starts the task from an event log entry, when services (including Bluetooth) are already stopping. Windows asks applications that own windows earlier, with the `WM_QUERYENDSESSION` message, before services are stopped.
@@ -123,7 +125,7 @@ On every power-on (client command, Night Light, wake from sleep) the writer send
 ## Risks / Trade-offs
 
 - [Night Light parsing relies on an undocumented format and may break after a Windows update] → all logic is in one pure function with tests; an unreadable value logs a warning instead of crashing.
-- [Color/brightness formats may differ on this controller] → verified on the strip as the first task; changes are confined to `bledom.py`.
+- [Color/brightness formats may differ on this controller] → verified on the strip (task 2.2): the formats are correct. During the first run, two of four color commands were ignored (the strip kept the previous color); a rerun worked fully. Cause unknown (possibly the controller right after connecting). Watched during the hardware checks via the "Надіслано ..." log lines; `scripts/diagnose_colors.py` narrows it down if it recurs.
 - [Electron, quitting during PC shutdown, closes stdin before the service manages to turn the strip off] → the service is notified earlier thanks to `SetProcessShutdownParameters`; additionally, if a power-off is in progress when stdin closes, the service exits only after it finishes (at most 4 s). Final verification happens in the Electron change.
 - [On laptops with Modern Standby sleep works differently and `PBT_APMSUSPEND` may arrive late] → the target is a desktop; on other PCs power-off on sleep is best effort, while power-off on shutdown is required.
 - [The service occupies the strip, so the phone app cannot connect] → known behavior; releasing the strip is possible later via `set_device` with `null`.
