@@ -40,12 +40,12 @@
 - [x] 7.2 Implement the watcher (`RegNotifyChangeKeyValue`, 30 s timeout, 4 s polling fallback) and the "act only on transitions" logic in `app.py` together with the `set_night_light_sync` command; verify with a transition test in `app` (fake watcher, including the initial state and disabled sync)
 - [x] 7.3 PC check: toggle Night Light manually in Windows settings; the strip must change state within 5 seconds with the remembered color and brightness, and the client must receive an event with the Night Light state
 - [x] 7.4 Startup behavior: turn the strip on at startup when sync is enabled and Night Light is active (120 s connection wait), never turn it off at startup; verify with tests for an evening start (power then remembered color/brightness), a daytime start and disabled sync (nothing sent), and a slow connection at boot
-- [ ] 7.5 PC check: with Night Light active and the strip off, start the service (`pythonw -m service`); the strip must turn on with the remembered color. Repeat during the day with the strip on from the remote: it must stay on
+- [x] 7.5 PC check: with Night Light active and the strip off, start the service (`pythonw -m service`); the strip must turn on with the remembered color. Repeat during the day with the strip on from the remote: it must stay on
 
 ## 8. PC shutdown and sleep
 
 - [x] 8.1 Implement `power_events.py`: a hidden top-level window, `SetProcessShutdownParameters(0x3FF, 0)`, handling `WM_QUERYENDSESSION` (delay reason, power-off with a 4 s timeout, return `TRUE`) and `WM_POWERBROADCAST` (sleep: power-off with a 2 s timeout; wake: reconnect and re-check Night Light); verify that the service starts without errors and the log has an entry about the window being created
-- [ ] 8.2 Shutdown check on the PC: start the service with `pythonw -m service`, turn the strip on, shut the PC down from Start; the strip must turn off, and after the PC is back on the log must contain entries for the shutdown signal and a successful command send. Repeat for restart
+- [x] 8.2 Shutdown check on the PC: start the service with `pythonw -m service`, turn the strip on, shut the PC down from Start; the strip must turn off, and after the PC is back on the log must contain entries for the shutdown signal and a successful command send. Repeat for restart
 - [ ] 8.3 Sleep check on the PC: put the PC to sleep with the strip on (strip turns off), wake it in the evening with Night Light active (strip turns on) and during the day (stays off)
 
 ## 9. Documentation

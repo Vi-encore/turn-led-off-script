@@ -32,7 +32,7 @@ When the PC goes to sleep or hibernation, the service SHALL send "power off" to 
 - **THEN** the strip turns off
 
 ### Requirement: Restoring after sleep
-After the PC wakes up, the service SHALL restore the connection to the strip and, if Night Light sync is enabled and Night Light is active, turn the strip on.
+After the PC wakes up, the service SHALL restore the connection to the strip and, if Night Light sync is enabled and Night Light is active, turn the strip on, waiting up to 2 minutes for the connection because Bluetooth is slow right after waking.
 
 #### Scenario: Waking up in the evening
 - **WHEN** the PC wakes up, sync is enabled and Night Light is active

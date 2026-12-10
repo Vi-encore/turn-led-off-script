@@ -140,8 +140,13 @@ class LedConnection:
         self._retry_now.set()
 
     def reconnect_now(self) -> None:
-        """Drop the current connection (possibly stale after sleep) and retry at once."""
-        self._lost.set()
+        """Drop the current connection (possibly stale after sleep) and retry at once.
+
+        A connection attempt that is already in progress is left alone:
+        aborting it would only restart the slow search for the strip.
+        """
+        if self._connected.is_set():
+            self._lost.set()
         self._retry_now.set()
 
     # --------------------------------------------------------------- commands

@@ -227,6 +227,27 @@ async def test_resume_turns_on_when_night_light_active(env):
     await wait_until(lambda: bledom.power(True) in strip.data)
 
 
+async def test_resume_power_on_waits_for_a_slow_connection(tmp_path):
+    # Regression from the hardware check: Bluetooth needed ~20 s after waking,
+    # longer than the regular request timeout, and the strip stayed dark.
+    strip = FakeStrip()
+    led = LedConnection(
+        ADDR, StateStore(tmp_path / "s.json"), client_factory=strip.factory,
+        write_interval=0.0, min_delay=0.15, max_delay=0.15, connect_timeout=0.3,
+    )
+    night = FakeNightLight(active=False)
+    service = Service(ListWriter(), led, night_light=night)
+    service.start()
+    await wait_until(lambda: led.connection == "connected")
+
+    strip.connect_results = [OSError("waking up")] * 3  # ~0.45 s > 0.3 s timeout
+    strip.unplug()
+    night.current = True
+    service.on_resume()
+    await wait_until(lambda: bledom.power(True) in strip.data, timeout=3)
+    await service.close()
+
+
 async def test_resume_during_the_day_stays_off(env):
     service, _, strip, night = env
     night.current = False

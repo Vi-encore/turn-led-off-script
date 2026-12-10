@@ -192,6 +192,27 @@ def test_invalid_values_in_state_file_are_ignored(tmp_path):
     assert store.color is None and store.brightness is None
 
 
+async def test_reconnect_now_keeps_an_attempt_in_progress(store):
+    strip = FakeStrip(default_connect=False)  # first attempt hangs, like a slow search
+    led = make(strip, store)
+    led.start()
+    await wait_until(lambda: led.connection == "connecting")
+    led.reconnect_now()
+    await asyncio.sleep(0.05)
+    assert len(strip.clients) == 1  # the in-progress attempt was not restarted
+    await led.stop()
+
+
+async def test_reconnect_now_drops_an_established_connection(store):
+    strip = FakeStrip()
+    led = make(strip, store)
+    led.start()
+    await wait_until(lambda: led.connection == "connected")
+    led.reconnect_now()
+    await wait_until(lambda: len(strip.clients) == 2 and led.connection == "connected")
+    await led.stop()
+
+
 async def test_switching_address_connects_to_new_strip(store):
     strip = FakeStrip()
     led = make(strip, store)

@@ -25,9 +25,10 @@ log = logging.getLogger(__name__)
 
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SYSTEM_POWER_OFF_TIMEOUT = 4.0
-# Bluetooth is often slow right after Windows boots; the usual 15 s would
-# withdraw the request before the strip is even reachable.
-STARTUP_POWER_ON_TIMEOUT = 120.0
+# Bluetooth is often slow right after Windows boots or wakes from sleep (20+ s
+# seen on the real PC); the usual 15 s would withdraw the request before the
+# strip is even reachable.
+SLOW_BLUETOOTH_TIMEOUT = 120.0
 
 
 class Service:
@@ -76,7 +77,7 @@ class Service:
         # otherwise stay dark; never turning it off keeps a strip switched on
         # with the remote untouched.
         if self.sync_enabled and self.night_active and self.led.address is not None:
-            self._spawn(self._set_power_logged(True, "старт", STARTUP_POWER_ON_TIMEOUT))
+            self._spawn(self._set_power_logged(True, "старт", SLOW_BLUETOOTH_TIMEOUT))
 
     async def wait_stopped(self) -> None:
         await self._stopped.wait()
@@ -227,7 +228,7 @@ class Service:
         # The strip was turned off when going to sleep, and Night Light did not
         # change, so the transition logic will not fire; turn it back on here.
         if self.sync_enabled and self.night_active:
-            self._spawn(self._set_power_logged(True, "пробудження"))
+            self._spawn(self._set_power_logged(True, "пробудження", SLOW_BLUETOOTH_TIMEOUT))
 
     # ----------------------------------------------------------------- utils
 

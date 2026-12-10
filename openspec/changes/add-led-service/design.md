@@ -86,7 +86,7 @@ A client request completes once its value has actually been written to the chara
 
 The "act only on transitions" logic (as in `main.py`) lives in `app`, not in the watcher, so turning sync off does not stop Night Light state updates for the UI.
 
-Startup is the one exception to "transitions only", and it only ever turns the strip **on**. Reason: the service now turns the strip off on every PC shutdown, so without this a PC started in the evening would leave the strip dark until the next evening. Never turning it *off* at startup keeps a strip switched on with the remote untouched. The startup power-on waits up to 120 s instead of the usual 15 s, because Bluetooth is often slow right after Windows boots.
+Startup is the one exception to "transitions only", and it only ever turns the strip **on**. Reason: the service now turns the strip off on every PC shutdown, so without this a PC started in the evening would leave the strip dark until the next evening. Never turning it *off* at startup keeps a strip switched on with the remote untouched. The startup power-on (and the one after waking from sleep) waits up to 120 s instead of the usual 15 s, because Bluetooth is often slow right after Windows boots.
 
 ### 6. PC shutdown and sleep: hidden window
 
@@ -97,7 +97,7 @@ Why it fails today: Task Scheduler starts the task from an event log entry, when
 - calls `SetProcessShutdownParameters(0x3FF, 0)` so Windows notifies the service as early as possible among regular applications, in particular before Electron;
 - on `WM_QUERYENDSESSION`: calls `ShutdownBlockReasonCreate(hwnd, "Вимикаю LED-стрічку…")`, asks the loop via `run_coroutine_threadsafe` to turn the strip off with a 4 s timeout, waits for the result, calls `ShutdownBlockReasonDestroy` and returns `TRUE` (allows the shutdown). Shutdown is never cancelled, only briefly delayed;
 - on `WM_POWERBROADCAST` / `PBT_APMSUSPEND`: the same power-off with a 2 s timeout;
-- on `PBT_APMRESUMEAUTOMATIC`: tells `app` to reconnect and re-check Night Light.
+- on `PBT_APMRESUMEAUTOMATIC`: tells `app` to reconnect and re-check Night Light. The power-on after waking waits up to 120 s, like the one at startup: on the real PC Bluetooth needed ~20 s after waking, and the regular 15 s timeout withdrew the request just before the strip connected. A connection attempt already in progress at wake-up is kept rather than restarted.
 
 With the connection already open, the "off" command is written in milliseconds, so 4 seconds leaves a large margin.
 

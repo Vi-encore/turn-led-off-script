@@ -113,7 +113,7 @@ loop:
 
 **How a lost connection is detected.** Two ways, both setting the `_lost` event: bleak calls `disconnected_callback` when Windows reports the link is gone, and the writer sets it when a write fails. Using one event for both means one code path for cleanup and reconnect.
 
-**`retry_now()` vs `reconnect_now()`.** `retry_now` skips the current backoff wait but keeps a working connection (used at shutdown: "if you are waiting, try now"). `reconnect_now` also drops the current connection (used after sleep, when the old link is almost certainly dead even if Windows has not noticed yet).
+**`retry_now()` vs `reconnect_now()`.** `retry_now` skips the current backoff wait but keeps a working connection (used at shutdown: "if you are waiting, try now"). `reconnect_now` also drops the current connection (used after sleep, when the old link is almost certainly dead even if Windows has not noticed yet). It only drops a connection that is *established*: if an attempt is already in progress when the PC wakes, aborting it would just restart the slow search for the strip.
 
 ### 4.2 The writer task and "latest value per kind"
 
@@ -174,7 +174,7 @@ The Service is glue. It owns the components, turns request lines into method cal
 
 **Night Light logic lives here, not in the watcher.** The watcher only reports "the state is now X". The Service decides what to do with it: always emit an event (the UI wants to show the state even when sync is off), and move the strip only on a *transition* while sync is enabled. Startup is a deliberate exception, and it only ever turns the strip **on**: if sync is enabled and Night Light is already active, the strip is turned on. The legacy `main.py` did nothing at startup, which was fine while the strip stayed lit through a shutdown; now that the service turns it off on every shutdown, a PC started in the evening would otherwise stay dark until the next evening. Never turning it *off* at startup means a strip you switched on with the remote stays on. This startup power-on waits up to 120 seconds (instead of the usual 15) because Bluetooth is often slow right after Windows boots, and a timeout would silently withdraw the request.
 
-**Wake from sleep.** The strip was turned off when the PC went to sleep, but Night Light did not change, so no transition fires. `on_resume` therefore checks explicitly: sync on and Night Light active → turn the strip on.
+**Wake from sleep.** The strip was turned off when the PC went to sleep, but Night Light did not change, so no transition fires. `on_resume` therefore checks explicitly: sync on and Night Light active → turn the strip on. Like the startup power-on, it waits up to 120 s for the connection. The first version used the regular 15 s, and the hardware check caught it: Bluetooth needed ~20 s after waking, so the request was withdrawn five seconds before the strip connected and the strip stayed dark.
 
 **Finishing a shutdown power-off.** During PC shutdown, Electron may close the service's stdin while the power-off is still running. `close()` waits for that in-flight power-off (up to 4 s) before disconnecting.
 
