@@ -178,6 +178,18 @@ The Service is glue. It owns the components, turns request lines into method cal
 
 **Finishing a shutdown power-off.** During PC shutdown, Electron may close the service's stdin while the power-off is still running. `close()` waits for that in-flight power-off (up to 4 s) before disconnecting.
 
+### Connecting without a scan (`direct_client.py`)
+
+By default bleak on Windows first scans for the strip's advertisement and only then connects. On Wi-Fi/Bluetooth combo adapters (this PC has a Realtek one), the scan is the weak step. While Bluetooth headphones are connected, the adapter hears few or no advertisements, and the connection attempt fails with "Device ... was not found", although the strip is right there.
+
+Windows remembers every BLE device it has seen, so it can connect by address alone. `DirectFirstClient` gives bleak a `BLEDevice` built from the address, which makes bleak skip the scan. If Windows has never seen the address, bleak raises `BleakDeviceNotFoundError`; then the client falls back to the usual scan-and-connect, which also teaches Windows the device for next time.
+
+There is one limit no code can fix: while headphones are actually *playing* audio, the adapter does not establish new BLE connections at all. An existing connection keeps working, which is one more reason the service keeps the connection open instead of reconnecting per command.
+
+### Console shutdown signal
+
+When the Electron app starts the service, `python.exe` is a console program with a hidden console. At shutdown Windows sends console programs a `CTRL_SHUTDOWN_EVENT`, and the default handler terminates the process at once. On a real restart this came about 15 ms after `WM_QUERYENDSESSION`. The window handler normally switches the strip off first, but `PowerEvents` also registers a console control handler (`SetConsoleCtrlHandler`). It sends "off" as well and returns only once that is done. Sending "off" twice is harmless. Under `pythonw` there is no console and the handler simply never fires.
+
 ---
 
 ## 7. `__main__.py`: startup details worth knowing
@@ -185,6 +197,7 @@ The Service is glue. It owns the components, turns request lines into method cal
 - **stdout is reserved for the protocol.** At startup the real stdout is handed to `LineWriter`, and `sys.stdout` is pointed at stderr. A stray `print()` anywhere, in our code or in a library, would otherwise inject non-JSON into the stream and break Electron's parser.
 - **stderr is forced to UTF-8.** Through a pipe, Windows defaults to the legacy code page and Ukrainian log lines would arrive as garbage.
 - **Standalone mode.** Normally end-of-file on stdin means "the client is gone, exit". Under `pythonw` there is no stdin at all, so the service treats that as standalone mode and keeps running. `--standalone` forces the same behavior from a console.
+- **`--no-night-light-sync`.** Sync must be off from the very first moment, not after the client sends `set_night_light_sync`: `start()` would already have turned the strip on if Night Light is active. The service keeps no memory of this setting itself; the Electron app owns it and passes the flag.
 - **`os._exit(0)` at the very end.** After a `shutdown` command, the stdin reader thread may still be blocked in `readline()`. Python's normal exit would then crash while trying to lock stdin. Once all cleanup is done, exiting directly is safe and avoids that.
 
 ---

@@ -28,6 +28,8 @@ WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
 PBT_APMSUSPEND = 0x0004
 PBT_APMRESUMEAUTOMATIC = 0x0012
+CTRL_LOGOFF_EVENT = 5
+CTRL_SHUTDOWN_EVENT = 6
 
 # 0x300-0x3FF is the "shut me down first" range for applications. The
 # highest value means Windows asks us before ordinary apps, Electron included,
@@ -73,8 +75,33 @@ class PowerEvents:
         self._thread = threading.Thread(target=self._run, name="power-events", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=5)
+        # When Electron starts us, we are a console program (with a hidden
+        # console). At shutdown Windows sends console programs a separate
+        # CTRL_SHUTDOWN_EVENT and, with the default handler, terminates them
+        # at once. Hardware testing showed that kill ~15 ms after
+        # WM_QUERYENDSESSION. The window normally switches the strip off
+        # first, but we must not rely on that order: handle the console
+        # signal as well and make sure the strip is off before returning.
+        import win32api
+
+        win32api.SetConsoleCtrlHandler(self._console_handler, True)
+
+    def _console_handler(self, ctrl_type: int) -> bool:
+        if ctrl_type not in (CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT):
+            return False  # Ctrl+C etc.: default handling
+        log.info("Отримано консольний сигнал завершення роботи (%s)", ctrl_type)
+        # Sending "off" a second time is harmless and takes milliseconds when
+        # the strip is connected. Windows terminates us after we return.
+        self._run_on_loop(self.on_shutdown, self.shutdown_timeout)
+        return True
 
     def stop(self) -> None:
+        import win32api
+
+        try:
+            win32api.SetConsoleCtrlHandler(self._console_handler, False)
+        except Exception:  # noqa: BLE001 - not registered (start failed)
+            pass
         if self.hwnd:
             import win32gui
 

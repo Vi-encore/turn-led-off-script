@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from bleak import BleakClient
+from .direct_client import DirectFirstClient
 
 from . import bledom
 from .state_store import StateStore
@@ -51,7 +51,7 @@ class LedConnection:
         store: StateStore,
         on_change: Callable[[], None] = lambda: None,
         *,
-        client_factory: Callable[..., Any] = BleakClient,
+        client_factory: Callable[..., Any] = DirectFirstClient,
         connect_timeout: float = 15.0,
         min_delay: float = 2.0,
         max_delay: float = 60.0,
@@ -167,6 +167,10 @@ class LedConnection:
             raise NoDeviceError("адресу стрічки не задано")
 
         fut = asyncio.get_running_loop().create_future()
+        # We wait on a shield of fut, so if our waiter is cancelled (service
+        # stopping) nobody reads fut's exception and asyncio logs a scary
+        # "Future exception was never retrieved". Read it here, always.
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())
         pending = self._pending.get(kind)
         if pending is None:
             self._pending[kind] = _Pending(value, [fut])

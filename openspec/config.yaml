@@ -29,10 +29,10 @@ context: |
   Author knows JavaScript/React well and some Python. Legacy code comments
   and logs are in Ukrainian; service logs stay in Ukrainian.
 
-  Working mode: the author writes the Electron/React code herself to learn
-  Electron. For Electron changes, split tasks into small learning-sized
-  steps (30-60 min), provide tests up front and step-by-step guides that
-  explain why each API or pattern is used, instead of implementing the code.
+  Working mode: Claude implements the code (Python service and the
+  Electron + React app), and documents why each API or pattern was chosen
+  (see docs/service/walkthrough.md), so the author can follow and learn
+  from it. Ask before assuming the author wants to write a piece herself.
 
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.

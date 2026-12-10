@@ -125,6 +125,8 @@ The address comes from `MAC_ADDRESS` in `.env`, or pass `--address AA:BB:CC:DD:E
 {"id": 8, "cmd": "shutdown"}
 ```
 
+Night Light sync starts enabled; pass `--no-night-light-sync` to start with it disabled (the Electron app does this when sync is turned off, so the strip is not switched on at startup).
+
 Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the background without a console (and without Electron), use `.venv\Scripts\pythonw -m service`; with no stdin it keeps running until the PC shuts down.
 
 | What | Where |
@@ -132,6 +134,44 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 | Log | `%LOCALAPPDATA%\LedStrip\logs\service.log` (override with `--log-dir`) |
 | Remembered color/brightness | `%LOCALAPPDATA%\LedStrip\state.json` (override with `--data-dir`) |
 | How and why it works | [docs/service/walkthrough.md](docs/service/walkthrough.md) |
+
+## 🖥 Electron App (new, branch `feat/electron-app`)
+
+A desktop window for the strip: connection status, power, color, brightness, Night Light sync and choosing the strip. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
+
+### Prerequisites
+
+- Node.js 22+ and npm
+- The repo `.venv` with the service installed (see [LED Service](#-led-service-new-branch-feat-electron-app) above)
+
+### Run in development
+
+```bash
+cd app
+npm install
+npm run dev
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the app with hot reload for the window |
+| `npm test` | Runs all app tests (includes one test that starts the real Python service with a fake address) |
+| `npm run typecheck` | TypeScript check |
+| `npm run build` / `npm start` | Builds into `app/out` / runs the built app |
+
+The app runs `.venv\Scripts\python.exe -m service` from the repo root. To use another interpreter, set `LED_SERVICE_PYTHON` to its full path.
+
+| What | Where |
+| --- | --- |
+| App settings (chosen strip, sync on/off) | `%APPDATA%\led-strip-app\settings.json` |
+| App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
+| How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
+
+**Troubleshooting: the strip does not connect ("not found" in the log).**
+- Some laptop/PC adapters (Realtek Wi-Fi/Bluetooth combos) cannot open a new BLE connection while Bluetooth headphones are *playing* audio. Pause the audio for a few seconds and the service connects on its next attempt. An existing connection keeps working while audio plays.
+- Make sure the phone app is not connected to the strip: it accepts one connection at a time.
+
+> **For now, keep the window open (minimized is fine).** Closing it quits the app and stops the service, so Night Light sync and switching the strip off at PC shutdown stop working until the app is started again. The next step (tray icon + autostart) removes this limitation.
 
 ## 🔮 Future Roadmap (Electron App)
 

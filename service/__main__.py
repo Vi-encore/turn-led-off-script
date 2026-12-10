@@ -33,6 +33,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="keep running when stdin closes (for running without Electron, e.g. via pythonw)",
     )
     parser.add_argument("--no-power-events", action="store_true", help="do not handle shutdown/sleep")
+    parser.add_argument(
+        "--no-night-light-sync",
+        action="store_true",
+        help="start with Night Light sync disabled (the app passes this when the user turned sync off)",
+    )
     return parser.parse_args(argv)
 
 
@@ -82,7 +87,10 @@ async def run(args: argparse.Namespace) -> None:
     log.info("Сервіс запускається. Стрічка: %s", address or "не задана")
 
     led = LedConnection(address, store)
-    service = Service(writer, led)
+    # The flag matters from the very first moment: with sync enabled, start()
+    # would turn the strip on if Night Light is active, before any client
+    # had a chance to send set_night_light_sync.
+    service = Service(writer, led, sync_enabled=not args.no_night_light_sync)
     hooks = attach(service, loop)
 
     from .night_light import NightLightWatcher
