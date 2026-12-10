@@ -1,0 +1,68 @@
+schema: spec-driven
+
+context: |
+  Language: en
+  All artifacts and documentation (specs, design, tasks, learning guides)
+  must be written in English. Chat with the author happens in Ukrainian.
+
+  Project: Windows desktop app for controlling BLE LED strips (ELK-BLEDOM
+  controller, write characteristic 0000fff3-..., 9-byte 7E..EF commands).
+  Target OS: Windows 10/11 only (for now). Several strips, optionally in
+  groups; one strip is the default and the window then has no tabs.
+
+  Architecture (decided):
+  - Electron + React (Vite) UI: main window with tabs per group/strip and a
+    "My strips" section, tray popup with quick controls, autostart through a
+    Task Scheduler logon task, light/dark theme (accent color later).
+  - Python sidecar service (bleak, WinRT under the hood) that owns BLE and
+    Windows integration: a persistent connection to every strip, Night Light
+    sync (registry blob in CloudStore), turning strips off on PC shutdown
+    and sleep. Electron spawns it and talks to it over JSON lines (stdin/stdout,
+    protocol v2: the app sends its strips and groups with `configure`).
+  - Packaging: `npm run dist` builds the service into led-service.exe
+    (PyInstaller, one folder) and a per-user NSIS installer (electron-builder,
+    unsigned, no auto-update). The installed app and the development version
+    share settings (%APPDATA%\led-strip-app) and the single-instance lock;
+    the installed app owns the startup task. Development still runs the
+    service with the repo .venv.
+  - Later phases: screen-color sync for video/games (Electron
+    desktopCapturer); maybe GitHub Releases for the installer. After all planned features: rewrite the
+    desktop app from Electron to Tauri (Rust + WebView2) for a much smaller
+    app; keep the React renderer, rewrite the main process in Rust.
+
+  Legacy scripts (main.py Night Light polling loop, red_light_check/,
+  turn_on/, turn_off/, find_mac.py) were removed on feat/electron-app;
+  the service and the app replace them. They had these pain points:
+  each command reconnected (5-25 s per connect), a Task Scheduler
+  shutdown trigger fired after Bluetooth was already down, and they
+  were launched via .bat files. scripts/ keeps hardware diagnostics.
+
+  Author knows JavaScript/React well and some Python. Legacy code comments
+  and logs are in Ukrainian; service logs stay in Ukrainian.
+
+  Working mode: Claude implements the code (Python service and the
+  Electron + React app), and documents why each API or pattern was chosen
+  (see docs/service/walkthrough.md), so the author can follow and learn
+  from it. Ask before assuming the author wants to write a piece herself.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

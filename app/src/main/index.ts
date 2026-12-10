@@ -1,0 +1,340 @@
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
+import { Channels, type Language } from '@shared/api'
+import { Autostart, startedHidden } from './autostart'
+import { changeStrips, registerIpc } from './ipc'
+import { resolveLanguage } from './language'
+import { APP_USER_MODEL_ID, hasUserDataDir, pinnedUserData } from './identity'
+import { createFileLog } from './logger'
+import { resolveService, spawnService } from './serviceProcess'
+import { readEnvAddress, SettingsStore } from './settings'
+import { computeTabs, toServiceConfig, type StripsSettings } from '@shared/strips'
+import { Supervisor } from './supervisor'
+import { POPUP_SIZE, TrayController } from './tray'
+import { TRAY_TEXT } from './trayText'
+
+// Before anything reads userData (the single-instance lock, settings): one
+// folder for the development and the installed app. See identity.ts.
+const pinned = pinnedUserData(app.getPath('appData'), process.argv)
+if (pinned) app.setPath('userData', pinned)
+app.setAppUserModelId(APP_USER_MODEL_ID)
+
+// Same folder the service logs to, so both logs sit side by side.
+const logDir = join(process.env.LOCALAPPDATA ?? app.getPath('userData'), 'LedStrip', 'logs')
+const log = createFileLog(logDir, { echo: !app.isPackaged })
+
+// Start-up timing, to see where time goes when Windows starts the app at
+// sign-in: before this line (loading the exe), or waiting for Electron.
+// performance.timeOrigin is when this process's JavaScript runtime started.
+const since = () => `${((Date.now() - performance.timeOrigin) / 1000).toFixed(1)} s after the runtime started`
+log(`main script running, ${since()} (runtime started ${new Date(performance.timeOrigin).toISOString()})`)
+
+// In development app.getAppPath() is the app/ folder; the Python package
+// `service` and its .venv live one level up, in the repo root. The installed
+// app has no repo: it runs the led-service.exe bundled in its resources.
+const repoRoot = resolve(app.getAppPath(), '..')
+const service = resolveService({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot })
+
+let mainWindow: BrowserWindow | null = null
+let settings: SettingsStore
+let supervisor: Supervisor
+let autostart: Autostart
+let tray: TrayController | null = null
+let quitting = false
+
+/**
+ * Windows shutdown, restart or log-off, in two steps:
+ *
+ * 1. WM_QUERYENDSESSION ('query-session-end'): "may the session end?" The
+ *    service gets it first (it raised its shutdown priority) and switches the
+ *    strip off; Windows may terminate it right after. From here on its death
+ *    is expected, so restarts are paused. If the shutdown is cancelled (an
+ *    app refused it), no WM_ENDSESSION follows, and after a minute restarts
+ *    are resumed, bringing the service back.
+ * 2. WM_ENDSESSION ('session-end'): the session really ends. Close the
+ *    service's stdin and never kill it: it may still be finishing the
+ *    power-off command.
+ */
+let resumeTimer: ReturnType<typeof setTimeout> | null = null
+
+function onQuerySessionEnd(): void {
+  log('Windows asks to end the session; pausing service restarts')
+  supervisor?.pauseRestarts()
+  if (resumeTimer) clearTimeout(resumeTimer)
+  resumeTimer = setTimeout(() => supervisor?.resumeRestarts(), 60_000)
+}
+
+function onSessionEnd(): void {
+  log('Windows session ending')
+  quitting = true
+  if (resumeTimer) clearTimeout(resumeTimer)
+  void supervisor?.stop({ sessionEnding: true })
+}
+
+/** Send to every open window (main window and tray panel). */
+function broadcast(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+  }
+}
+
+const preload = join(__dirname, '../preload/index.js')
+
+/** Same security settings for every window: see docs/app/walkthrough.md, section 5. */
+const webPreferences = {
+  preload,
+  // The page gets no Node.js and runs in Chromium's sandbox; it talks to
+  // us only through the `window.led` API from the preload.
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+}
+
+/** Both windows load the same page; `?view=popup` renders the tray panel. */
+function loadView(win: BrowserWindow, view: 'main' | 'popup'): void {
+  // Links must never open inside the app.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?view=${view}`)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
+  }
+}
+
+function currentLanguage(): Language {
+  return resolveLanguage(settings.current.language, app.getPreferredSystemLanguages())
+}
+
+/**
+ * The main window always exists, even when the app starts hidden in the
+ * tray: Windows' "session ending" messages arrive through a window, and the
+ * shutdown handling (see onQuerySessionEnd) depends on them.
+ */
+function createWindow(show: boolean): void {
+  mainWindow = new BrowserWindow({
+    width: 480,
+    height: 680,
+    minWidth: 420,
+    minHeight: 520,
+    show: false,
+    autoHideMenuBar: true,
+    title: 'LED Strip',
+    // The installed app's windows take the icon from its exe; the
+    // development version runs electron.exe, so it is set here.
+    ...(app.isPackaged ? {} : { icon: join(app.getAppPath(), 'resources', 'icon.ico') }),
+    webPreferences,
+  })
+  if (show) mainWindow.once('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('closed', () => (mainWindow = null))
+  mainWindow.on('query-session-end', onQuerySessionEnd)
+  mainWindow.on('session-end', onSessionEnd)
+
+  // The close button hides the window; the app keeps running in the tray.
+  mainWindow.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    mainWindow?.hide()
+    if (!settings.current.trayHintShown) {
+      tray?.showHint()
+      settings.update({ trayHintShown: true })
+    }
+  })
+
+  loadView(mainWindow, 'main')
+}
+
+function showMainWindow(): void {
+  tray?.hidePopup()
+  if (!mainWindow) createWindow(true)
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function createPopup(): BrowserWindow {
+  const popup = new BrowserWindow({
+    ...POPUP_SIZE,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    title: 'LED Strip',
+    // No white flash before the page paints, in either theme.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17171a' : '#f4f4f6',
+    webPreferences,
+  })
+  // Alt+F4 on the panel: hide it instead, keep it for next time.
+  popup.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    popup.hide()
+  })
+  loadView(popup, 'popup')
+  return popup
+}
+
+function startService(): void {
+  // The repo's .env only exists for the development version.
+  const envAddress = app.isPackaged ? () => null : () => readEnvAddress(join(repoRoot, '.env'))
+  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), log, envAddress)
+  settings.load()
+  autostart = new Autostart({
+    app,
+    execPath: process.execPath,
+    user: `${process.env.USERDOMAIN}\\${process.env.USERNAME}`,
+    schtasks: (args) =>
+      new Promise((done) =>
+        execFile('schtasks.exe', args, { windowsHide: true }, (error, stdout, stderr) =>
+          done({ code: error ? Number(error.code ?? 1) || 1 : 0, stdout, stderr }),
+        ),
+      ),
+    // schtasks reads task definitions as UTF-16 with a byte-order mark.
+    writeTaskFile: async (xml) => {
+      const file = join(app.getPath('temp'), 'led-strip-autostart.xml')
+      await writeFile(file, '\ufeff' + xml, 'utf16le')
+      return file
+    },
+    fileExists: existsSync,
+    log,
+  })
+  supervisor = new Supervisor({
+    // Called on every (re)start, so a restart picks up the latest settings.
+    spawn: () => spawnService(service),
+    // Read on every ready, so a restarted service gets the latest strips.
+    config: () => toServiceConfig(settings.current),
+    onStatus: (status) => {
+      log(`service status: ${JSON.stringify(status)}`)
+      broadcast(Channels.serviceStatus, status)
+      tray?.refresh()
+    },
+    onState: (state) => {
+      broadcast(Channels.state, state)
+      tray?.refresh()
+    },
+    log,
+  })
+  registerIpc(ipcMain, {
+    supervisor,
+    settings,
+    // Read on every call, not cached: cheap, and always the current Windows list.
+    systemLanguages: () => app.getPreferredSystemLanguages(),
+    autostart,
+    showMainWindow,
+    hidePopup: () => tray?.hidePopup(),
+    onLanguageChanged: (info) => {
+      broadcast(Channels.language, info)
+      tray?.refresh()
+    },
+    onStripsChanged,
+  })
+  log(`starting service: ${service.command} (settings ${JSON.stringify(settings.current)})`)
+  supervisor.start()
+}
+
+/** The parts of the start that need Electron to be ready. */
+function checkAutostart(): void {
+  void autostart
+    .migrateFromRunKey()
+    // An isolated test run (own --user-data-dir) must not touch the real task.
+    .then(() => (hasUserDataDir(process.argv) ? undefined : autostart.adopt()))
+    .then(() => autostart.refresh())
+    .then(() => tray?.refresh())
+    .catch((e) => log(`autostart: ${(e as Error).message}`))
+}
+
+function onStripsChanged(strips: StripsSettings): void {
+  broadcast(Channels.strips, strips)
+  tray?.refresh()
+}
+
+/** The tray's Night Light checkbox: only shown with a single tab, so it sets that tab. */
+function setOnlyTabNightLight(enabled: boolean): void {
+  const tabs = computeTabs(settings.current)
+  if (tabs.length !== 1) return
+  const tab = tabs[0]
+  changeStrips(
+    { settings, supervisor, onStripsChanged },
+    tab.kind === 'group'
+      ? { op: 'setGroupFlags', id: tab.id, nightLight: enabled }
+      : { op: 'setStripFlags', address: tab.address, nightLight: enabled },
+  )
+}
+
+function createTray(): void {
+  const report = (what: string) => (e: unknown) => log(`tray: ${what} failed: ${(e as Error)?.message ?? e}`)
+  tray = new TrayController({
+    text: () => TRAY_TEXT[currentLanguage()],
+    status: () => supervisor.status,
+    state: () => supervisor.state,
+    autostart: () => autostart.enabled,
+    strips: () => settings.current,
+    createPopup,
+    log,
+    actions: {
+      openWindow: showMainWindow,
+      setPower: (on) => void supervisor.request('power', { on, target: { all: true } }).catch(report('power')),
+      setNightLight: (enabled) => {
+        try {
+          setOnlyTabNightLight(enabled)
+        } catch (e) {
+          report('night light')(e)
+        }
+      },
+      setAutostart: (enabled) =>
+        void autostart
+          .set(enabled)
+          .catch(report('autostart'))
+          .finally(() => tray?.refresh()),
+      quit: () => app.quit(),
+    },
+  })
+}
+
+// Two app instances would start two services fighting over the strip's
+// single Bluetooth connection. The second launch just shows the first.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showMainWindow())
+
+  // The service does not need Electron, only Node: start it now, so Python
+  // starts while Electron gets ready. At sign-in, when Windows starts many
+  // programs at once, that saves seconds before the strip comes on.
+  startService()
+
+  void app.whenReady().then(() => {
+    log(`Electron ready, ${since()}`)
+    log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
+    checkAutostart()
+    createTray()
+    const hidden = startedHidden(process.argv)
+    if (hidden) log('started by Windows at sign-in: staying in the tray')
+    createWindow(!hidden)
+  })
+
+  // Windows are hidden, not closed, so this only happens while quitting.
+  // The listener must exist: without it Electron quits on its own.
+  app.on('window-all-closed', () => {})
+
+  // Quit (tray menu) = stop the service first. before-quit can't be awaited,
+  // so cancel this quit, stop the service, then exit for real.
+  app.on('before-quit', (event) => {
+    if (quitting || !supervisor) return
+    quitting = true
+    event.preventDefault()
+    log('app quitting, stopping service')
+    void supervisor.stop().finally(() => {
+      tray?.destroy()
+      app.exit(0)
+    })
+  })
+}

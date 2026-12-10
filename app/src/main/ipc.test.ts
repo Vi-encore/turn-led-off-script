@@ -1,0 +1,197 @@
+import { describe, expect, it, vi } from 'vitest'
+import { Channels } from '@shared/api'
+import { registerIpc, type IpcMainLike } from './ipc'
+import { ServiceError } from './serviceClient'
+import { DEFAULT_SETTINGS, type AppSettings, type SettingsStore } from './settings'
+import type { Supervisor } from './supervisor'
+import { sampleState } from './testing/samples'
+
+const ADDR = '12:34:56:78:9A:BC'
+
+function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+  const ipc: IpcMainLike = { handle: (channel, fn) => handlers.set(channel, fn) }
+  const request = vi.fn(requestImpl ?? (async () => sampleState()))
+  const reconfigure = vi.fn()
+  const supervisor = { request, reconfigure, state: sampleState(), status: { kind: 'ready' } } as unknown as Supervisor
+  const current = { ...DEFAULT_SETTINGS }
+  const update = vi.fn((patch: Partial<AppSettings>) => Object.assign(current, patch))
+  const settings = { update, current } as unknown as SettingsStore
+  let autostartOn = false
+  const autostart = { refresh: vi.fn(async () => autostartOn), set: vi.fn(async (v: boolean) => (autostartOn = v)) }
+  const showMainWindow = vi.fn()
+  const hidePopup = vi.fn()
+  const onLanguageChanged = vi.fn()
+  const onStripsChanged = vi.fn()
+  registerIpc(ipc, {
+    supervisor,
+    settings,
+    systemLanguages: () => ['uk', 'en-US'],
+    autostart,
+    showMainWindow,
+    hidePopup,
+    onLanguageChanged,
+    onStripsChanged,
+  })
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
+  return { call, request, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged }
+}
+
+describe('registerIpc', () => {
+  it('registers exactly the operations, nothing generic', () => {
+    const { handlers } = setup()
+    expect([...handlers.keys()].sort()).toEqual(
+      [
+        Channels.getState,
+        Channels.getServiceStatus,
+        Channels.setPower,
+        Channels.setColor,
+        Channels.setBrightness,
+        Channels.identify,
+        Channels.scan,
+        Channels.getStrips,
+        Channels.changeStrips,
+        Channels.getLanguage,
+        Channels.setLanguage,
+        Channels.getAutostart,
+        Channels.setAutostart,
+        Channels.showMainWindow,
+        Channels.hidePopup,
+      ].sort(),
+    )
+  })
+
+  it('returns cached state without asking the service', async () => {
+    const { call, request } = setup()
+    expect(await call(Channels.getState)).toEqual({ ok: true, value: sampleState() })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  const T = { strip: ADDR }
+
+  it.each([
+    [Channels.setPower, [T, 'yes']],
+    [Channels.setPower, [{ strip: 'nope' }, true]],
+    [Channels.setPower, [{ strip: ADDR, group: 'g' }, true]],
+    [Channels.setColor, [T, 256, 0, 0]],
+    [Channels.setColor, [T, 1.5, 0, 0]],
+    [Channels.setColor, [{ all: true }, 1, 2, 3]],
+    [Channels.setBrightness, [T, 101]],
+    [Channels.setBrightness, [undefined, 10]],
+    [Channels.identify, ['not-a-mac']],
+    [Channels.scan, [0]],
+    [Channels.scan, [60]],
+  ])('%s rejects invalid args %j', async (channel, args) => {
+    const { call, request } = setup()
+    expect(await call(channel, ...args)).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('maps valid calls to protocol requests', async () => {
+    const { call, request } = setup()
+    await call(Channels.setPower, { all: true }, true)
+    await call(Channels.setColor, { group: 'g1' }, 255, 140, 60)
+    await call(Channels.setBrightness, { strip: ADDR.toLowerCase() }, 0)
+    await call(Channels.identify, ADDR.toLowerCase())
+    await call(Channels.scan, 5)
+    expect(request.mock.calls).toEqual([
+      ['power', { on: true, target: { all: true } }],
+      ['set_color', { r: 255, g: 140, b: 60, target: { group: 'g1' } }],
+      ['set_brightness', { level: 0, target: { strip: ADDR } }],
+      ['identify', { address: ADDR }, 30_000],
+      ['scan', { seconds: 5 }, 15_000],
+    ])
+  })
+
+  it('changes the strips: saves, reconfigures the service and announces it', async () => {
+    const { call, update, reconfigure, onStripsChanged } = setup()
+    const result = (await call(Channels.changeStrips, { op: 'addStrip', address: ADDR.toLowerCase(), name: 'Table', group: null })) as {
+      ok: true
+      value: { strips: { address: string; name: string }[] }
+    }
+    expect(result.ok).toBe(true)
+    expect(result.value.strips).toMatchObject([{ address: ADDR, name: 'Table' }])
+    expect(update).toHaveBeenCalled()
+    expect(reconfigure).toHaveBeenCalled()
+    expect(onStripsChanged).toHaveBeenCalledWith(result.value)
+    expect(await call(Channels.getStrips)).toEqual({ ok: true, value: result.value })
+  })
+
+  it('creates groups with fresh ids', async () => {
+    const { call, current } = setup()
+    await call(Channels.changeStrips, { op: 'createGroup', name: 'Desk' })
+    await call(Channels.changeStrips, { op: 'createGroup', name: 'Bed' })
+    const ids = current.groups.map((g) => g.id)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
+  })
+
+  it('rejects a bad strips operation without saving', async () => {
+    const { call, update, reconfigure } = setup()
+    expect(await call(Channels.changeStrips, { op: 'removeStrip', address: ADDR })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_args' },
+    })
+    expect(await call(Channels.changeStrips, { op: 'dance' })).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
+    expect(update).not.toHaveBeenCalled()
+    expect(reconfigure).not.toHaveBeenCalled()
+  })
+
+  it('passes service errors through', async () => {
+    const { call } = setup(async () => {
+      throw new ServiceError('not_connected', 'gone')
+    })
+    expect(await call(Channels.setPower, T, true)).toEqual({ ok: false, error: { code: 'not_connected', message: 'gone' } })
+  })
+
+  it('reports the language: auto follows the system list', async () => {
+    const { call } = setup()
+    expect(await call(Channels.getLanguage)).toEqual({
+      ok: true,
+      value: { setting: 'auto', resolved: 'uk', system: 'uk' },
+    })
+  })
+
+  it('saves a language choice and returns what it means', async () => {
+    const { call, update } = setup()
+    expect(await call(Channels.setLanguage, 'en')).toEqual({
+      ok: true,
+      value: { setting: 'en', resolved: 'en', system: 'uk' },
+    })
+    expect(update).toHaveBeenCalledWith({ language: 'en' })
+  })
+
+  it('tells the app about a language change', async () => {
+    const { call, onLanguageChanged } = setup()
+    await call(Channels.setLanguage, 'en')
+    expect(onLanguageChanged).toHaveBeenCalledWith({ setting: 'en', resolved: 'en', system: 'uk' })
+  })
+
+  it('reads and changes autostart', async () => {
+    const { call, autostart } = setup()
+    expect(await call(Channels.getAutostart)).toEqual({ ok: true, value: false })
+    expect(await call(Channels.setAutostart, true)).toEqual({ ok: true, value: true })
+    expect(autostart.set).toHaveBeenCalledWith(true)
+    const bad = (await call(Channels.setAutostart, 'yes')) as { ok: false; error: { code: string } }
+    expect(bad.error.code).toBe('invalid_args')
+  })
+
+  it('shows the main window on request', async () => {
+    const { call, showMainWindow } = setup()
+    expect(await call(Channels.showMainWindow)).toEqual({ ok: true, value: undefined })
+    expect(showMainWindow).toHaveBeenCalled()
+  })
+
+  it('hides the tray panel on request', async () => {
+    const { call, hidePopup } = setup()
+    await call(Channels.hidePopup)
+    expect(hidePopup).toHaveBeenCalled()
+  })
+
+  it('rejects an unknown language setting without saving', async () => {
+    const { call, update } = setup()
+    const result = (await call(Channels.setLanguage, 'de')) as { ok: false; error: { code: string } }
+    expect(result.error.code).toBe('invalid_args')
+    expect(update).not.toHaveBeenCalled()
+  })
+})

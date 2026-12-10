@@ -1,102 +1,160 @@
 # Windows BLE LED Strip Automator
 
-This repository contains Python scripts for controlling a Bluetooth Low Energy (BLE) LED strip, commonly based on the ELK-BLEDOM controller. The project can synchronize the LED strip with the Windows Night Light state and turn it off automatically when needed.
+A Windows app for Bluetooth Low Energy (BLE) LED strips based on the ELK-BLEDOM controller: one strip or several, alone or in groups. It can synchronize the strips with the Windows Night Light state and turn them off automatically when the PC shuts down or sleeps.
 
-## Project Structure
+## What it does
 
-The repository is organized around the files that already exist in this workspace:
+- A Python service (`service/`) keeps a Bluetooth connection open to every strip, follows Windows Night Light, remembers the last color and brightness of each, and turns the strips off when the PC shuts down or sleeps.
+- An Electron + React app (`app/`) starts the service and gives it a window and a tray icon in Ukrainian or English.
+- `scripts/` holds hardware diagnostics (see [Diagnostics](#-diagnostics)).
 
-- `main.py`: Main background loop that checks the Windows Night Light state and triggers the LED actions.
-- `red_light_check/red_light_on_check.py`: Reads the Windows Registry to detect whether Night Light is enabled.
-- `turn_on/turn_on_led.py`: Connects to the BLE strip and sends the command that turns it on.
-- `turn_off/turn_off_led.py`: Connects to the BLE strip and sends the command that turns it off.
-- `find_mac.py`: Helper script for finding the strip MAC address.
-
-Each script writes its own log file next to the script, for example `turn_on/led_turn_on.log`, `turn_off/led_turn_off.log`, and `sync_night_light.log` in the project root.
+The first version of this project was a set of separate scripts (`main.py`, `turn_on/`, `turn_off/`, `red_light_check/`, `find_mac.py`) started from `.bat` files. The service and the app replace them; they are still on the `main` branch history.
 
 ## Prerequisites
 
 - Windows 10 or 11.
-- Python 3.7 or newer.
-- A Bluetooth adapter and a compatible BLE LED strip.
+- Python 3.13 (the version it is tested with), Node.js 22+ and npm.
+- A Bluetooth adapter and a compatible BLE LED strip (ELK-BLEDOM controller).
 
-## 🛠 Setup & Installation
+## Setup
 
-1. **Clone the repository:**
+1. Clone the repository:
 
    ```bash
    git clone https://github.com/Vi-encore/turn-led-off-script.git
-   cd your-repo-name
+   cd turn-led-off-script
    ```
 
-2. **Install the required dependencies:** The scripts use the `bleak` library for Bluetooth communication and `python-dotenv` for environment variables. Install them globally (recommended for Windows background tasks) or in a virtual environment:
+2. Create the virtual environment for the service:
 
    ```bash
-   pip install bleak python-dotenv
+   python -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
    ```
 
-3. **Configure Environment Variables:** For security, the MAC Address is not hardcoded.
-   - Copy the `.env.example` file and rename it to `.env`.
-   - Open the new `.env` file and add your LED strip's MAC address:
-   ```
-   MAC_ADDRESS=XX:XX:XX:XX:XX:XX
-   ```
+3. Optional: copy `.env.example` to `.env` and put your strip's address there (`MAC_ADDRESS=XX:XX:XX:XX:XX:XX`). Only the service run on its own uses it; in the app you add strips with "Add strip".
 
-## ⚙️ How to Use (Background Automation)
+## 🧩 LED Service (new, branch `feat/electron-app`)
 
-Currently, the project is designed to run silently in the background using Windows features.
+The `service/` package is one long-running process. It keeps a Bluetooth connection open to every strip (commands take milliseconds instead of 5–25 s), syncs them with Night Light, remembers the last color and brightness of each, and turns them off on PC shutdown and sleep. The Electron app talks to it over stdin/stdout.
 
-### 📝 Quick Tip: How to create a `.bat` file
+### Install and test
 
-If you haven't created a batch file before, follow these steps:
-
-1. Open Notepad on your PC.
-2. Paste the provided code snippets below for the specific task.
-3. Click **File → Save As...**
-4. Change "Save as type" to **All Files (.\*)** (This is crucial, otherwise it saves as a `.txt` file).
-5. Name your file ending with `.bat` (e.g., `start_sync.bat`).
-6. Save it in the root folder of this project.
-
-### 1. Night Light Synchronization
-
-To run the monitoring script automatically on startup without a console window, create a `.bat` file (e.g., `sync_night_light.bat`) in the root directory containing:
-
-```bat
-@echo off
-start "" /B pythonw "C:\path\to\your\project\main.py"
+```bash
+.venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
+.venv\Scripts\python -m pytest
 ```
 
-Place a shortcut to this `.bat` file in your Windows Startup folder (`Win + R` → `shell:startup`).
+### Run
 
-### 2. Smart Turn-Off on PC Shutdown
-
-Windows typically kills Bluetooth services too quickly during a standard shutdown, preventing automated scripts from running successfully. The most reliable method is to create a custom "Shutdown" button that turns off the LED before telling Windows to shut down.:
-
-1. **Create the Script**: Create a `.bat` file (e.g., `shutdown_pc.bat`) containing the following code. Make sure to update the path to match your project directory:
-
-```bat
-@echo off
-chcp 65001 >nul
-echo Turning off LED strip...
-cd /d "C:\path\to\your\project\turn_off"
-python turn_off_led.py
-
-echo Shutting down PC...
-shutdown /s /t 0
+```bash
+.venv\Scripts\python -m service
 ```
 
-2. **Create a Shortcut**: Right-click the `shutdown_pc.bat` file → Send to → **Desktop** (create shortcut).
+The address comes from `MAC_ADDRESS` in `.env`, or pass `--address AA:BB:CC:DD:EE:FF`. The service prints JSON lines; type requests one per line and press Enter. When nobody sends `configure` within 2 seconds, it controls that one strip with Night Light sync and "turn off with the PC" on:
 
-3. **Change the Icon (Optional)**: Right-click the new shortcut on your desktop → **Properties** → **Change Icon...** → select the standard red Windows shutdown icon for a native look.
+```json
+{"id": 1, "cmd": "get_state"}
+{"id": 2, "cmd": "power", "params": {"on": true, "target": {"strip": "AA:BB:CC:DD:EE:FF"}}}
+{"id": 3, "cmd": "set_color", "params": {"r": 255, "g": 140, "b": 60, "target": {"strip": "AA:BB:CC:DD:EE:FF"}}}
+{"id": 4, "cmd": "set_brightness", "params": {"level": 60, "target": {"strip": "AA:BB:CC:DD:EE:FF"}}}
+{"id": 5, "cmd": "identify", "params": {"address": "AA:BB:CC:DD:EE:FF"}}
+{"id": 6, "cmd": "scan", "params": {"seconds": 5}}
+{"id": 7, "cmd": "shutdown"}
+```
 
-4. **Pin to Start Menu (Optional)**: To pin this shortcut to your **Start Menu**, open the shortcut's **Properties**. In the Target field, add `cmd.exe /c` at the very beginning (e.g., `cmd.exe /c "C:\path\to\shutdown_pc.bat"`). Click **OK**, then right-click the shortcut and select **Pin to Start**.
+Several strips and groups are set with `configure` (the Electron app sends it); see [protocol version 2](docs/service/walkthrough.md#protocol-version-2-strips-groups-and-targets) for its format and the `group` and `all` targets.
 
-Now, simply use this shortcut whenever you want to turn off your PC and the LED strip simultaneously!
+Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the background without a console (and without Electron), use `.venv\Scripts\pythonw -m service`; with no stdin it keeps running until the PC shuts down.
 
-## 🔮 Future Roadmap (Electron App)
+| What | Where |
+| --- | --- |
+| Log | `%LOCALAPPDATA%\LedStrip\logs\service.log` (override with `--log-dir`) |
+| Remembered color/brightness of every strip | `%LOCALAPPDATA%\LedStrip\state.json` (override with `--data-dir`) |
+| How and why it works | [docs/service/walkthrough.md](docs/service/walkthrough.md) |
 
-Currently, the scripts run strictly as automated background tasks. However, this repository will soon be upgraded!
+## 🖥 Electron App (new, branch `feat/electron-app`)
 
-I plan to utilize a `bledom` library for controlling BLEDOM controllers so I can change brightness, link it to time of the day, mood, music or whatever I want😁
+A desktop app for the strips: a window with connection status, power, color, brightness and Night Light sync, a "My strips" section to add strips and make groups, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
-I plan to build a **Desktop GUI Application** using **Electron.js**. The future Electron app will serve as a control panel for manual color picking, brightness adjustments, and toggling. It will utilize Node.js `child_process` to seamlessly call these existing Python scripts, combining the reliability of Python's `bleak` on Windows with a modern JavaScript UI. Stay tuned!
+### Install
+
+1. Get `LED Strip Setup <version>.exe` (build it with `npm run dist`, see below).
+2. Run it. The installer is not signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info**, then **Run anyway**.
+3. It installs for your Windows user only, without administrator rights, into `%LOCALAPPDATA%\Programs\LED Strip`, and adds "LED Strip" to the Start menu. Python, Node.js and this repo are not needed on that PC.
+
+- **Coming from the development version:** quit it from the tray first. The installed app uses the same settings, so your strips and groups are there. Start it once from the Start menu: if "start with Windows" was on, the startup task now starts the installed app.
+- **Updating:** run a newer installer over the installed one. Settings and the startup task stay.
+- **Uninstalling:** Settings → Apps → Installed apps → LED Strip → Uninstall. This closes the app and removes the startup task. Settings (`%APPDATA%\led-strip-app`), remembered colors and logs (`%LOCALAPPDATA%\LedStrip`) stay, so a reinstall continues where you left off; delete those folders by hand to remove everything.
+- **Only one copy runs at a time.** Starting the installed app while the development version runs (or the other way round) shows the running one's window.
+
+### Prerequisites (development)
+
+- Node.js 22+ and npm
+- The repo `.venv` with the service installed (see [LED Service](#-led-service-new-branch-feat-electron-app) above)
+
+### Run in development
+
+```bash
+cd app
+npm install
+npm run dev
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the app with hot reload for the window |
+| `npm test` | Runs all app tests (includes one test that starts the real Python service with a fake address) |
+| `npm run typecheck` | TypeScript check |
+| `npm run build` / `npm start` | Builds into `app/out` / runs the built app |
+| `npm run dist` | Builds the installer `app/dist/LED Strip Setup <version>.exe` (the service into `dist/led-service` with PyInstaller, the app, then electron-builder); needs `pip install -r requirements-dev.txt` in `.venv` |
+| `npm run icon` | Redraws `app/resources/icon.ico` from the tray bulb (committed; only after changing the drawing) |
+
+In development the app runs `.venv\Scripts\python.exe -m service` from the repo root. To use another interpreter, set `LED_SERVICE_PYTHON` to its full path. The installed app runs its bundled `led-service.exe` instead.
+
+| What | Where |
+| --- | --- |
+| App settings (strips, groups, their checkboxes, language, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` (the first version's file is kept once as `settings.v1.json`) |
+| App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
+| How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
+
+**Troubleshooting: the strip does not connect ("not found" in the log).**
+- Some laptop/PC adapters (Realtek Wi-Fi/Bluetooth combos) cannot open a new BLE connection while Bluetooth headphones are *playing* audio. Pause the audio for a few seconds and the service connects on its next attempt. An existing connection keeps working while audio plays.
+- Make sure the phone app is not connected to the strip: it accepts one connection at a time.
+
+**Several strips and groups.**
+- **Add a strip:** "My strips" → "Add strip". The dialog scans for 5 s and shows new devices with their signal strength; "Blink" makes one blink, so you can tell two strips with the same name apart. Give it a name (empty means "Strip N") and, optionally, a group.
+- **Tabs:** with one strip the window looks as before. With more, there is a tab for each joined group and each separate strip.
+- **Groups:** "New group", then pick the group in a strip's selector. A joined group is switched on and off together, and a color or brightness set on it goes to all its strips; inside the group tab each strip can still get its own color ("mixed" then). "Split" makes every strip its own tab again without changing it; "Join" brings them back. Deleting a group keeps its strips, each with the group's checkboxes.
+- **Night Light** and **Turn off with the PC** are checkboxes per group (or per separate strip). New strips start with Night Light off and "turn off with the PC" on.
+- **Connection switch:** switching a strip (or a group) off releases its Bluetooth connection, so the phone app can connect to it. Night Light and turning off with the PC do not act on it then. The switch is remembered across restarts.
+- Windows adapters hold only a handful of BLE connections at once (often 5–7, fewer with Bluetooth headphones); a strip that cannot connect shows "no connection" and keeps retrying.
+
+**Tray.** The app lives in the notification area:
+- The icon is a light bulb: filled when a strip is on (with its color, or white when lit strips have different colors), only the outline when all are off, a faded outline when no strip is connected. An amber dot means some strip cannot be reached; the tooltip names it.
+- Left click opens a small panel. With one strip (or one group): power, brightness, color and Night Light sync. With more: a row for each tab with its power switch, which opens to brightness and color. It hides when you click elsewhere or press Escape.
+- Right click opens a menu: open the window, turn all strips on/off, Night Light sync (only with a single tab), start with Windows, quit.
+- The window's close button only hides the window; the service keeps running. Quit from the tray menu.
+
+**Start with Windows.** Off by default; turn it on with the switch in the window or in the tray menu. The app then starts right at sign-in, straight into the tray, without a window.
+- It is started by a **Task Scheduler** task (`LED Strip autostart (<user>)`), not by Windows' list of startup apps: that list is started about 40 s after sign-in on purpose. Because of this, **the app is not shown in Settings → Apps → Startup**. Turn it off with the app's switch, or disable the task in Task Scheduler.
+- The installed app's task runs `LED Strip.exe --hidden`. When the app is installed, the development version keeps the task pointed at it.
+- Without an installed app, in a development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code.
+- After a reboot, finding the strip can take up to a minute while Bluetooth reconnects your other devices.
+
+## 🔧 Diagnostics
+
+Run these with the app closed: the strip accepts only one connection at a time.
+
+| Script | What it checks |
+| --- | --- |
+| `scripts/direct_connect_check.py` | Whether Windows can connect to the strip by address without scanning |
+| `scripts/try_commands.py [address]` | Power, color and brightness commands one by one, so you can see which the strip accepts |
+| `scripts/diagnose_colors.py` | Why some color commands are ignored |
+
+Run them as `.venv\Scripts\python scripts\<name>.py`.
+
+## 🔮 Next
+
+- Screen-color sync for video and games; theme and accent color.
+- After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

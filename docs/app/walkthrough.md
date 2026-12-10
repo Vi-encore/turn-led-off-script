@@ -1,0 +1,308 @@
+# Electron app walkthrough
+
+This document explains how the desktop app in `app/` is built and, above all, **why** each piece is done the way it is. Read it alongside the code: every section names the file it describes.
+
+The plan behind it lives in `openspec/changes/add-electron-shell/` (proposal, specs, design).
+
+---
+
+## 1. The big picture: three processes
+
+An Electron app is not one program. It runs several processes, each with its own job:
+
+```
+┌───────────────────────── Electron ─────────────────────────┐
+│                                                            │
+│  Main process (Node.js)            Renderer (Chromium)     │
+│  src/main/                          src/renderer/          │
+│   ├ Supervisor ── spawn ──┐          React UI              │
+│   ├ IPC handlers ◄────────┼──IPC──── window.led ◄─ preload │
+│   └ settings, log         │                     src/preload│
+│                           ▼                                │
+└───────────────────── Python service ───────────────────────┘
+                     (stdin/stdout JSON lines)
+```
+
+| Process | Has access to | Our job for it |
+| --- | --- | --- |
+| **Main** ([src/main/index.ts](../../app/src/main/index.ts)) | All of Node.js: files, child processes | Start and supervise the service, own settings, create windows |
+| **Renderer** ([src/renderer/](../../app/src/renderer/)) | Only web APIs (DOM, CSS), like a website | Draw the UI with React |
+| **Preload** ([src/preload/index.ts](../../app/src/preload/index.ts)) | A tiny bridge between the two | Expose exactly the operations the UI needs |
+
+Why not just do everything in the window? The window is a web page. If a web page could spawn processes and write files, any bug or injected script in it could do the same. Electron's security model keeps the page powerless and lets the main process do the powerful things on request.
+
+---
+
+## 2. Tooling: electron-vite, React, TypeScript
+
+Files: [package.json](../../app/package.json), [electron.vite.config.mts](../../app/electron.vite.config.mts), [tsconfig.json](../../app/tsconfig.json).
+
+- **electron-vite** builds all three targets (main, preload, renderer) from one config. In `npm run dev` it gives the window hot reload: save a `.tsx` file and the UI updates without restarting the app.
+- **TypeScript.** One protocol is shared by three processes. [src/shared/protocol.ts](../../app/src/shared/protocol.ts) describes every command, its params and result, and [src/shared/api.ts](../../app/src/shared/api.ts) describes `window.led`. With these types, a typo like `set_colour` or a missing parameter is a compile error in all three places. The code otherwise stays close to plain JavaScript.
+- **No `"type": "module"`** in package.json. A sandboxed preload must be CommonJS, and without `"type": "module"`, electron-vite emits CommonJS for main and preload. The configs are `.mts` files, so they are still ES modules themselves.
+- **The `@shared` alias** points at `src/shared`, so imports look the same from every process.
+
+---
+
+## 3. Talking to the service
+
+### 3.1 Splitting the byte stream into lines: `LineDecoder`
+
+File: [src/main/lineDecoder.ts](../../app/src/main/lineDecoder.ts).
+
+A pipe delivers bytes in chunks of any size. One chunk can hold half a message, or three and a half. `LineDecoder` keeps the incomplete tail in a buffer until its newline arrives.
+
+It decodes with `StringDecoder`, not `chunk.toString()`, because a Ukrainian letter takes two bytes in UTF-8. If a chunk boundary falls between those two bytes, `toString()` would produce garbage, while `StringDecoder` holds the first byte back until the second arrives.
+
+### 3.2 One process lifetime: `ServiceClient`
+
+File: [src/main/serviceClient.ts](../../app/src/main/serviceClient.ts).
+
+- **Handshake.** Commands are refused until the `ready` event arrives. If `ready` reports a protocol version other than 2, the client reports a fatal error instead of guessing.
+- **Matching by `id`.** Every request gets a fresh number, and a `pending` map keeps the promise for each one. When a response arrives, its `id` finds the right promise. Order does not matter, which is essential: the service handles requests concurrently, so a slow `scan` can answer after a quick `power` sent later.
+- **Timeouts.** Each request has a timer (20 s by default, and the scan time plus 10 s for scans). On timeout, the entry is removed from `pending`, so a late response finds nothing and is ignored with a log line.
+- **Exit.** When the process dies, every pending promise is rejected right away instead of waiting for its timeout.
+- **`ChildLike` interface.** The client does not require a real `ChildProcess`, just something with `stdin`, `stdout`, `stderr` and `on('exit')`. Tests pass a synchronous fake ([src/main/testing/fakeChild.ts](../../app/src/main/testing/fakeChild.ts)), so the protocol logic is tested in milliseconds without Python.
+
+### 3.3 Many lifetimes: `Supervisor`
+
+File: [src/main/supervisor.ts](../../app/src/main/supervisor.ts).
+
+The supervisor keeps the service alive for the whole life of the app.
+
+- **Status for the UI.** It exposes one status: `starting`, `ready`, `restarting` (with the error and the delay), `failed`, or `stopped`.
+- **Restart with exponential backoff.** After a crash it waits 1 s, then 2, 4, 8, 16, and caps at 30 s. If the service crashes on every start (say, `.venv` is broken), restarting immediately would spin in a loop, filling the log and burning CPU. Once a service has run for 60 s, it counts as healthy and the delay resets to 1 s.
+- **Useful errors.** The last stderr line is attached to the error. A Python crash prints its reason last (`ModuleNotFoundError: ...`), so the window can show *why* it failed.
+- **Polite stop.** `stop()` sends `shutdown`, closes stdin, waits up to 3 s, and only then kills the process.
+- **PC shutdown.** During a Windows shutdown, `stop({sessionEnding: true})` never kills. Windows has already told the service itself to shut down, and the service is busy switching the strip off. Killing it would leave the strip on.
+- **Configure before anything else.** A new service process knows no strips. Right after every `ready` the supervisor sends `configure` with the strips and groups from the settings (`config()` is read each time, so a restart gets the latest list), and its answer is the first full state. The status turns `ready` at once, but every other request is chained after the `configure` in flight (`configuring`), so a command can never reach the service before it knows the strip.
+- **Reconfigure on change.** When the user changes the strips or groups, `reconfigure()` sends `configure` again; the service applies only the difference (a new strip connects, a removed one disconnects, the others keep their connection).
+
+### 3.4 Starting the service: `serviceProcess`
+
+File: [src/main/serviceProcess.ts](../../app/src/main/serviceProcess.ts).
+
+`resolveService` decides what to start; `spawnService` starts it.
+
+- **Installed app: the bundled `led-service.exe`**, in `resources\led-service\` next to `app.asar`. It contains its own Python, so the PC needs none (see section 10). It starts from its own folder and takes no `-m service`.
+- **Development: `python -m service`** with the repo's `.venv` (or `LED_SERVICE_PYTHON`), so a change in the Python code takes effect on the next start without building anything.
+- **`python.exe`, not `pythonw.exe`.** pythonw has no stdin/stdout, and the service would run in standalone mode, deaf to us.
+- **`cwd` is the repo root**, because `python -m service` finds the package relative to the working directory.
+- **`windowsHide: true`** stops a console window from flashing up.
+- **No strip arguments.** The strips arrive with `configure`; the command line only has test flags (`--data-dir`, `--no-power-events`).
+- **A missing program becomes a readable error** ("Python not found at …", or "Service not found at …" in the installed app), shown as the restart reason in the window instead of a cryptic `spawn ENOENT`.
+- **UTF-8 on stderr.** The service logs in Ukrainian, and the app shows its last stderr lines when it crashes. `PYTHONIOENCODING=utf-8` covers `python -m service`; the packaged exe ignores `PYTHON*` variables, so the service also switches stderr to UTF-8 itself.
+
+---
+
+## 4. Settings and logs
+
+### Settings
+
+File: [src/main/settings.ts](../../app/src/main/settings.ts).
+
+The app owns the list of strips (address, name, group, the Night Light and "turn off with the PC" checkboxes, the connect switch), the groups (name, joined or split, their checkboxes), the window language and whether the tray hint was shown. They live in `settings.json` in Electron's `userData` folder, pinned to `%APPDATA%\led-strip-app` for the development and the installed app alike (see section 8). The strips and groups go to the service with `configure` ([`toServiceConfig`](../../app/src/shared/strips.ts)); names and the language are only the app's business.
+
+- **One place for every change.** [src/shared/strips.ts](../../app/src/shared/strips.ts) has `applyStripsOp`, a pure function from (settings, operation) to new settings: add, rename, remove or move a strip, create, rename, split or delete a group, set checkboxes and connect switches. It never changes its input, and it holds the rules: a strip leaving a group takes the group's checkboxes with it, so its behavior does not change on its own. The window and the tray both go through it (`changeStrips` in [ipc.ts](../../app/src/main/ipc.ts)): apply, save, `reconfigure`, broadcast `led:strips`.
+- **Saved even while the service is down.** A change is saved first; a service that is restarting gets it with the next `configure`.
+- **Migration from the first version.** The first version kept one `address` and one `nightLightSync`. On load, such a file is copied once to `settings.v1.json` and becomes one strip without a name, with Night Light as the old sync switch said. `address: null` meant "the service takes `MAC_ADDRESS` from `.env`", so the migration reads `.env` for that case (`readEnvAddress`; development only, the installed app has no repo).
+- **Validation on load.** Broken entries are dropped one by one: a strip with a bad address, a duplicate, a group reference to a group that does not exist (the strip stays, without a group).
+- **Atomic write:** write a temp file, then rename it over the real one. A rename either happens completely or not at all, so a crash mid-save cannot leave half a file.
+- **A broken or edited-by-hand file** is not fatal. Invalid fields fall back to defaults one by one.
+
+### Log
+
+File: [src/main/logger.ts](../../app/src/main/logger.ts).
+
+`app.log` sits next to the service's log. It contains the app's own lines plus the service's stderr. Like the service, it rotates at 1 MB and keeps two old files. Writes are synchronous: there are only a few lines a minute, and nothing is lost if the app dies right after.
+
+---
+
+## 5. The bridge: IPC and preload
+
+### Window security settings
+
+File: [src/main/index.ts](../../app/src/main/index.ts), `createWindow`.
+
+| Setting | Meaning |
+| --- | --- |
+| `contextIsolation: true` | The preload and the page run in separate JavaScript worlds. The page cannot touch the preload's variables or modules. |
+| `nodeIntegration: false` | No `require`, no `process` in the page. |
+| `sandbox: true` | The page runs in Chromium's OS-level sandbox. The preload can then only use a few Electron modules, which is all it needs. |
+| CSP in [index.html](../../app/src/renderer/index.html) | The page may only load our own scripts. Injected inline scripts are refused. |
+
+### IPC handlers in the main process
+
+File: [src/main/ipc.ts](../../app/src/main/ipc.ts).
+
+`ipcMain.handle(channel, fn)` registers a function the page can call and await, through the preload.
+
+- **One channel per operation** (`led:set-power`, `led:set-color`, ...), not one generic "send any command" channel. The page can never send `shutdown`, `set_device` with junk, or anything we did not plan for.
+- **Every handler validates its arguments.** The main process is the trust boundary, so it checks even though the service checks too.
+- **Handlers never throw.** They return `{ok: true, value}` or `{ok: false, error: {code, message}}`. Electron turns a thrown error into a plain string and drops our `code`, which the UI needs in order to pick a message.
+- **Targets.** `setPower`, `setColor` and `setBrightness` take a target first: `{strip}`, `{group}` or (power only) `{all: true}`. `parseTarget` accepts exactly one of them.
+- **Strip changes come as one operation**, `led:change-strips`, checked by `parseStripsOp` before anything is saved.
+
+### Preload
+
+File: [src/preload/index.ts](../../app/src/preload/index.ts).
+
+`contextBridge.exposeInMainWorld('led', led)` copies the `led` object into the page as a frozen object. The page sees `window.led.setPower(true)` and nothing else: no `ipcRenderer`, no way to invoke other channels.
+
+- **Failures are re-thrown as plain `{code, message}` objects, not `Error` instances.** contextBridge copies an `Error` into the page with only its message. A plain object keeps every field.
+- **Subscriptions** (`onState`, `onServiceStatus`) wrap the listener, so the page never receives the raw IPC event (it carries a reference back to `ipcRenderer`). They return an unsubscribe function, which suits React's `useEffect` cleanup.
+- **Pushing events to the page:** `state` events go from main to every window with `webContents.send` (`broadcast` in `index.ts`). Later, the tray popup will get them for free.
+
+---
+
+## 6. The window (React)
+
+Entry: [src/renderer/src/App.tsx](../../app/src/renderer/src/App.tsx).
+
+- **[`useLed`](../../app/src/renderer/src/lib/useLed.ts)** subscribes to events *first* and then fetches the current values. In the other order, an event arriving between the fetch and the subscription would be lost. A fetched value is used only if no event has arrived yet, since an event is always newer.
+- **[`tabView`](../../app/src/renderer/src/lib/tabView.ts)** turns the service state into what the controls show for one tab, a strip on its own or a joined group: a group counts as connected while any member is, and a color or brightness that differs between members shows nothing. Until the tabs arrive, the window shows the first tab (`firstTabView`), which with one strip is that strip.
+- **[`describeStatus`](../../app/src/renderer/src/lib/status.ts)** turns the service status plus the shown strip's connection into one header line, and decides whether the controls are enabled. It is a pure function, so every combination is unit-tested.
+- **[`PowerToggle`](../../app/src/renderer/src/components/PowerToggle.tsx)** is deliberately *not optimistic*. It always shows the strip's real state from the service, and only marks itself busy while a request is in flight. When a command fails, nothing has to be rolled back, because it never pretended.
+- **Color and brightness while dragging** ([`useLiveControl`](../../app/src/renderer/src/lib/useLiveControl.ts) + [`throttle`](../../app/src/renderer/src/lib/throttle.ts)):
+  - Input events fire ~60 times a second. The throttle sends at most one every 60 ms, always including the final value, so the strip follows the drag and ends exactly where it stopped.
+  - The service coalesces too (latest value wins, at most one write per 50 ms), so a few extra requests do no harm.
+  - During the drag, and 500 ms after it, the control shows its *own* value and ignores incoming state. Responses for older values are still arriving, and applying them would make the handle jump backwards.
+- **Tabs** ([`TabBar`](../../app/src/renderer/src/components/TabBar.tsx)): with one strip the window looks as before, without tabs. Otherwise there is one tab per joined group and per separate strip (`showTabs`). The controls are keyed by the tab, so a slider drag in progress can never send to the next tab. A tab that disappears (strip removed, group split) falls back to the first one. A group's power switch shows `aria-checked="mixed"` for partial, and a group color that differs between strips says "mixed" instead of a swatch.
+- **[`GroupMembers`](../../app/src/renderer/src/components/GroupMembers.tsx)** lists a group's strips; each row opens its own color and brightness, sent with target `{strip}`, so only that strip changes.
+- **[`StripsSection`](../../app/src/renderer/src/components/StripsSection.tsx)** ("My strips") shows every strip and group with their switches and checkboxes. Each action is one `changeStrips` operation; rename and remove/delete are inline ([`InlineEdit`, `Confirm`](../../app/src/renderer/src/components/InlineEdit.tsx)), with a confirm step for removing.
+- **[`AddStripDialog`](../../app/src/renderer/src/components/AddStripDialog.tsx)** scans for 5 s, hides strips already added, sorts likely strips first and then by signal, and shows 0–4 signal bars (from about −90 to −60 dBm). "Blink" makes a device blink before it is added, which tells two strips with the same name apart.
+- **Errors** are shown as short messages ([`useToasts`](../../app/src/renderer/src/lib/useToasts.ts)) that disappear after 4 s. [`errorMessage`](../../app/src/renderer/src/lib/status.ts) maps protocol codes to text in the current language.
+- **Styling** ([styles.css](../../app/src/renderer/src/styles.css)) uses plain CSS with variables and follows the OS light/dark setting through `prefers-color-scheme`. A theme switch and accent color will only need to change the variables.
+
+### Languages
+
+The window speaks Ukrainian and English. Files: [i18n/](../../app/src/renderer/src/i18n/) in the renderer, [language.ts](../../app/src/main/language.ts) in the main process.
+
+- **The setting** is `language` in `settings.json`: `auto` (default), `uk` or `en`.
+- **Who decides.** The main process, in `resolveLanguage`. With `auto` it reads `app.getPreferredSystemLanguages()` (the Windows display-language list, in the user's order) and takes the *first* language it has a translation for, comparing only the base language (`uk-UA` → `uk`). So `en-US, uk-UA` gives English, because the user put English first, and `ru-RU, uk-UA` gives Ukrainian, because Russian is skipped. Nothing supported → English. The main process decides, not the window, because the tray menu (next change) is built in the main process and needs the same answer.
+- **`auto` is resolved on every start**, not saved once. If the user switches Windows to another language and never touched the selector, the app follows.
+- **Dictionaries, no library.** [messages.ts](../../app/src/renderer/src/i18n/messages.ts) is an interface listing every text; [uk.ts](../../app/src/renderer/src/i18n/uk.ts) and [en.ts](../../app/src/renderer/src/i18n/en.ts) are typed as that interface. A forgotten translation is a `tsc` error, not an empty label. Texts with a value inside are functions (`chooseLabel: (name) => ...`). For ~40 strings and no plurals, a library like i18next would add a dependency and string keys the compiler cannot check.
+- **[`I18nProvider`](../../app/src/renderer/src/i18n/I18nProvider.tsx)** asks the main process (`window.led.getLanguage()`) before rendering anything, so the window never flashes in the wrong language. It sets `<html lang>` for screen readers. Components read texts with `const { t } = useI18n()`.
+- **The selector** ([LanguageSelect](../../app/src/renderer/src/components/LanguageSelect.tsx)) is a native `<select>`. Language names are written in their own language (`Українська`, `English`), so someone who landed in a language they cannot read still finds theirs. `setLanguage` saves the choice and returns the new `{ setting, resolved, system }`; the provider re-renders the whole window with the other dictionary.
+- **Statuses from the main process** carry codes, not sentences: "Windows terminated the service" is `reason: 'terminated_by_windows'` and the window translates it. Technical details (exit codes, Python messages) are shown as they are.
+
+**Adding a text:** add the key to `Messages`, then `tsc` points at both dictionaries until each has it. **Adding a language:** add its code to `LANGUAGES` in [shared/api.ts](../../app/src/shared/api.ts), its name to `LANGUAGE_NAMES`, and a dictionary file; `resolveLanguage` picks it up from the system list automatically.
+
+---
+
+## 7. Tray and start with Windows
+
+Files: [tray.ts](../../app/src/main/tray.ts) (Electron glue), [trayIcon.ts](../../app/src/main/trayIcon.ts), [popupPosition.ts](../../app/src/main/popupPosition.ts), [trayMenu.ts](../../app/src/main/trayMenu.ts), [trayText.ts](../../app/src/main/trayText.ts), [autostart.ts](../../app/src/main/autostart.ts); in the window [Popup.tsx](../../app/src/renderer/src/Popup.tsx) and [AutostartToggle](../../app/src/renderer/src/components/AutostartToggle.tsx).
+
+The rule for this part: everything that *decides* something is a pure function with unit tests (which icon, which menu items, where the panel goes), and `TrayController` only hands the answers to Electron.
+
+### The icon is drawn in code
+
+The icon is a light bulb with three looks (`iconLook`), computed over all strips: **on** when any connected strip is lit (the glass filled with their color, or white when the lit strips differ), **off** (the outline only), **offline** when the service is not ready or no strip is connected (a faded outline). An amber dot in the top right corner marks a strip that cannot be reached; a strip the user disconnected on purpose does not count. `drawIcon` computes every pixel. The bulb is described with *signed distance functions*: for any point, a function returns how far it is from the shape's edge, negative inside. The glass is a circle smoothly joined (a "smooth minimum") to a neck that narrows downwards, plus a rectangle for the base. A point is on the outline when it is inside the glass but closer to its edge than the stroke width. Each pixel is sampled 4×4 times, and the share of samples that hit the shape becomes its opacity, which gives smooth edges without a graphics library. `encodePng` writes those pixels as a PNG (a signature, three chunks, each with a CRC, and the pixel rows compressed with `zlib`), and the icon gets three sizes, 16, 24 and 32 px, for 100 %, 150 % and 200 % display scaling.
+
+- **The color is shown at full strength** (`iconColor`): the icon shows *which* color, the strip shows how bright. A dark red is still clearly red in the tray.
+- **The ring's ink follows the taskbar**, not the app theme: Windows lets the taskbar be dark while apps are light. `nativeTheme.shouldUseDarkColorsForSystemIntegratedUI` tells which.
+- **Redrawn only when the look changes**, not on every brightness event while a slider moves.
+
+### The panel is the same page
+
+The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. With one tab it shows the quick controls; with several it lists the tabs as rows (name, status, color, power switch) that expand into brightness and color. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
+
+- **Position** ([`popupPosition`](../../app/src/main/popupPosition.ts)): centered on the icon, against the taskbar side of the work area (the screen minus the taskbar), clamped inside it. Works for a taskbar at any edge and on a second monitor with negative coordinates.
+- **Created on the first click, then kept**: later clicks only move and show it, so it opens instantly.
+- **Hiding:** on `blur` (click elsewhere), on Escape, or on a second icon click. The second click is tricky: clicking the icon first blurs the panel (it hides) and only then delivers the click (it would show again). So a click within 300 ms after a blur-hide is ignored.
+- **Escape uses `window.led.hidePopup()`, not `window.close()`.** Found in testing: when a page closes its own window, Electron destroys the window, and the `close` event cannot cancel that. The X button and Alt+F4 *can* be cancelled, which is what close-to-tray uses.
+
+### Menu and texts
+
+[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView`. The power item acts on all strips (target `{all: true}`): "turn off" while any strip is on. The Night Light checkbox is there only while the window has a single tab, and sets that tab's checkbox; with several tabs it would be unclear which one it means. The tooltip counts lit strips and names the ones that cannot be reached, by name or "Strip N". The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
+
+### Close, quit, second launch
+
+- **Close button = hide.** The main window's `close` event is cancelled unless the app is quitting. The first time, a notification says the app is still in the tray (`trayHintShown` in settings.json remembers it).
+- **Quit only from the tray menu** (or when Windows ends the session). `window-all-closed` does nothing now, but the listener must exist: without one, Electron quits on its own.
+- **The main window always exists**, even when the app starts hidden: Windows' session-ending messages (section 8) arrive through a window.
+- **Second launch** shows and focuses the hidden window.
+
+### Start with Windows
+
+[`Autostart`](../../app/src/main/autostart.ts) registers a **Task Scheduler** task that starts the app with `--hidden` when the user signs in. At start, `startedHidden(process.argv)` decides whether to show the window.
+
+- **Why not Windows' startup apps list.** The first version used it (`app.setLoginItemSettings`, the "Run" registry key). Testing after a reboot showed Windows starts everything in that list about 40 s after the desktop appears, on purpose, so sign-in feels faster; OneDrive and our app started in the same second. Being in that list *is* the delay. A task with a *logon trigger* fires right at sign-in.
+- **The task**, written as XML by `taskXml` and registered with `schtasks /Create /XML`: logon trigger for this user only; runs as the user on their desktop (`InteractiveToken`, `LeastPrivilege`, no admin rights needed); priority 5 = normal (the task default 7 is *below* normal and would slow the app down); allowed on battery; no time limit (the default stops a task after 3 days).
+- **Task Scheduler is the source of truth**, not settings.json: the user can disable or delete the task there. `schtasks /Query /XML` reads it back; a disabled task has `<Enabled>false</Enabled>` in `<Settings>` (`taskEnabled`). Reading starts a process, so the value is cached for the tray menu and re-read whenever the window gets focus.
+- **Not visible in Settings → Apps → Startup.** That page shows the Run list and the Startup folder, not tasks. The hint under the switch in the window says so.
+- **Migration.** If the app finds its old Run-list entry at start (`migrateFromRunKey`), it removes it and creates the task instead, so it never starts twice.
+- **In a development checkout** the task runs `electron.exe <app folder> --hidden`, which runs `package.json`'s `main`, the last `npm run build`. The installed app registers its own exe (`launchTarget` handles both).
+- **Installed app and development checkout on one PC.** There is one task per user, and it should start the installed app:
+  - at start, the installed app calls `adopt()`: a task whose `<Command>` (`taskCommand`) is another program is re-created for this exe, enabled or disabled as it was;
+  - the development version never adopts. When its switch is turned on while the task starts an installed `LED Strip.exe` that exists, it only re-enables that task (`wantedTarget`);
+  - an isolated test run (its own `--user-data-dir`) skips `adopt()`, so it never touches the real task;
+  - uninstalling deletes the task (see section 10).
+- **What it does not fix:** after a reboot Windows has forgotten the strip, so the service must find it with a scan while the Bluetooth adapter is still reconnecting the keyboard, mouse and headphones. That took about 45 s in testing.
+
+---
+
+## 8. Lifecycle: start, quit, one instance
+
+File: [src/main/index.ts](../../app/src/main/index.ts).
+
+- **One identity** ([identity.ts](../../app/src/main/identity.ts)). Electron names the `userData` folder, which also holds the single-instance lock, after the app: `led-strip-app` in development (package.json `name`), but "LED Strip" in the installed app (electron-builder's `productName`). So the very first lines of `index.ts` pin it to `%APPDATA%\led-strip-app`. Both versions then share settings and the lock, and never run together. An explicit `--user-data-dir` (isolated test runs) wins. `setAppUserModelId` uses the installer's `appId`, so the taskbar shows the name and icon of the Start menu shortcut.
+- **The service starts before Electron is ready.** Right after the single-instance check, `startService()` spawns the service; only the tray, the window and the autostart check wait for `app.whenReady()`. Spawning needs Node, not Electron, so Python starts while Chromium is still loading. At sign-in, when Windows starts many programs at once, measured times were ~9.5 s from process creation to the JavaScript runtime, ~7.5 s more to our first line, then ~2.5 s to `whenReady`. The log records the last two (`main script running`, `Electron ready`, in seconds after the runtime started).
+- **Single instance.** `app.requestSingleInstanceLock()` makes a second launch exit and show the first app's window (even if it was hidden in the tray). Two apps would mean two services fighting over the strip's single Bluetooth connection.
+- **Quit** (from the tray menu, see section 7). `before-quit` cannot wait for async work, so the handler cancels the quit, awaits `supervisor.stop()`, and then calls `app.exit()`, removing the tray icon first. No service process is left behind.
+- **Windows shutdown** comes in two steps, and the app handles both:
+  1. **`query-session-end`** (WM_QUERYENDSESSION, "may the session end?"). Windows asks the service first, because it raised its shutdown priority, and the service switches the strip off. Windows may then terminate the service at once. The first hardware test caught exactly that: the supervisor saw a "crash" and tried to start a new service in the middle of the shutdown. So on this event the app calls `supervisor.pauseRestarts()`, and a dying service is no longer restarted. If the shutdown gets cancelled (some other app refused it), no second step follows, and after 60 s `resumeRestarts()` brings the service back.
+  2. **`session-end`** (WM_ENDSESSION, "the session is ending now"). The app closes the service's stdin and never kills it (see 3.3).
+  3. **And when neither event arrives in time.** The service, started by Electron, is a console program with a hidden console. At shutdown, Windows terminates console programs with a separate console signal about 15 ms after asking the windows. The second hardware test showed that this happens before Electron has seen any session event, so the app still tried a restart. Two safeguards cover this:
+     - the service handles that console signal too, switching the strip off before it returns;
+     - the supervisor recognizes the exit codes Windows uses for such kills (`0x40010004`, `0xC000013A`, see `WINDOWS_TERMINATED_EXIT_CODES` in [supervisor.ts](../../app/src/main/supervisor.ts)) and waits 60 s before restarting. If the PC really shuts down, the app is gone long before that.
+---
+
+## 9. Tests
+
+Run `npm test` in `app/`.
+
+| What | File(s) | How |
+| --- | --- | --- |
+| Line splitting, UTF-8 | `lineDecoder.test.ts` | Plain unit tests |
+| Protocol client | `serviceClient.test.ts` | Fake child process, fake timers |
+| Restart/backoff/stop | `supervisor.test.ts` | Fake child, fake timers (minutes pass instantly) |
+| Settings and migration, log | `settings.test.ts`, `logger.test.ts` | Temp folders |
+| Strip and group operations, tabs | `src/shared/strips.test.ts` | Plain unit tests |
+| Language choice | `language.test.ts` | Plain unit tests over system-language lists |
+| Tray icon, menu, panel position, autostart | `trayIcon.test.ts`, `trayMenu.test.ts`, `popupPosition.test.ts`, `autostart.test.ts` | Pure functions; the PNG test decodes the result with `zlib`; autostart uses a fake `app` and an in-memory fake `schtasks` |
+| IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
+| Service program, identity | `serviceProcess.test.ts`, `identity.test.ts` | Packaged and development commands, the pinned folder and `--user-data-dir` |
+| Real service | `serviceProcess.test.ts` | Starts `.venv` Python, and the built `dist/led-service/led-service.exe` if it exists, and configures a fake strip with its connection switched off, so no Bluetooth is touched; each is skipped when missing |
+| App icon | `appIcon.test.ts` | Reads the `.ico` directory, decodes every PNG, and checks the committed `resources/icon.ico` matches the drawing |
+| UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |
+
+Things tests cannot cover are checked by hand on the real strip: live dragging, PC shutdown, a crash in Task Manager. They are listed in the change's `tasks.md`, group 8.
+
+---
+
+## 10. Packaging: the installer
+
+Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_service.py](../../packaging/build_service.py), [resources/installer.nsh](../../app/resources/installer.nsh), [appIcon.ts](../../app/src/main/appIcon.ts).
+
+`npm run dist` in `app/` runs three steps:
+
+1. **The service into an exe** (`npm run build:service`). PyInstaller copies the Python code, the interpreter and the libraries into `dist/led-service/` at the repo root (~23 MB):
+   - **one folder, not one file.** A one-file exe unpacks itself into a temp folder on every start. The folder version is ready in about 0.25 s, which matters right at sign-in;
+   - **a console program**, because the app talks to it over stdin/stdout. The app starts it hidden;
+   - bleak picks its Windows backend at run time and the `winrt` packages load their parts dynamically, so PyInstaller's import scan would miss them. They are collected explicitly. The options are in a Python script rather than a `.spec` file, because the repo's `.gitignore` ignores `*.spec`.
+2. **The app** (`electron-vite build`), as in development.
+3. **The installer** (`electron-builder`) into `app/dist/LED Strip Setup <version>.exe` (~122 MB; installed ~335 MB, mostly Chromium inside Electron, which no Electron app can drop):
+   - `electronLanguages` keeps only Chromium's `uk` and `en-US` translations (its built-in menus and dialogs) instead of 55 languages, ~47 MB less. The app's own texts are separate;
+   - `compression: maximum` makes the installer smaller at the cost of a slower build;
+   - `app.asar` holds only `out/` and `package.json`. React is bundled into the renderer by Vite, so the app has no runtime `dependencies`;
+   - `extraResources` puts `led-service/` next to `app.asar`, not inside it: Windows cannot start an exe from inside an archive;
+   - NSIS, per user (`perMachine: false`): no administrator prompt, installed into `%LOCALAPPDATA%\Programs\LED Strip`, a Start menu shortcut, an entry in Settings → Apps;
+   - `buildResources` is `resources/`, because electron-builder's default `build/` is ignored by git.
+
+**Uninstalling** ([installer.nsh](../../app/resources/installer.nsh)). electron-builder closes `LED Strip.exe` first; the `customUnInstall` macro then stops `led-service.exe` (its files must not be in use) and deletes the startup task. A newer installer also runs the old uninstaller, with `${isUpdated}` set: then the task stays, because the exe path does not change. Settings, remembered colors and logs stay after uninstalling, so a reinstall picks them up.
+
+**The icon** is the tray bulb from `drawIcon`, lit warm with a dark outline, at 16–256 px, written as PNG images into one `.ico` (`encodeIco`). `npm run icon` regenerates `resources/icon.ico`, which is committed; a test fails if it no longer matches the drawing. The development window sets it explicitly; the installed app's windows take it from the exe.
+
+**Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing, auto-update and GitHub Releases are later work.
