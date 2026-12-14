@@ -17,8 +17,8 @@
 
 ## 3. Verify on GitHub
 
-- [ ] 3.1 After the author asks for a PR: push the branch (after checking the new commits for the real MAC address), open the PR, and confirm `CI / service` and `CI / app` both pass; if one fails, fix it or explain it in the PR
-- [ ] 3.2 Confirm in the `app` job log that the real-service test ran (not skipped), and record the run time of each job in the walkthrough
+- [x] 3.1 After the author asks for a PR: push the branch (after checking the new commits for the real MAC address), open the PR, and confirm `CI / service` and `CI / app` both pass; if one fails, fix it or explain it in the PR
+- [x] 3.2 Confirm in the `app` job log that the real-service test ran (not skipped), and record the run time of each job in the walkthrough
 
 ## Workflow follow-up
 

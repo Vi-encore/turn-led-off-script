@@ -345,6 +345,8 @@ The service needs nothing else from the PC: without Night Light's registry data 
 
 **Caches.** `setup-python` (`cache: pip`) and `setup-node` (`cache: npm`, keyed on `app/package-lock.json`) keep downloaded packages between runs, so a run mostly spends time on the tests. npm 11 does not run dependencies' install scripts unless they are approved, so `npm ci` does not download the Electron binary. The tests do not need it: none of them imports `electron`, and the type check uses only its type definitions.
 
+**How long it takes.** On the first green run (PR #5) with warm caches, each job took under a minute: `service` about 40 s (pytest itself 5 s), `app` about 50 s (the real-service test under 1 s).
+
 **Concurrency.** Runs are grouped by PR number. A new push to a PR cancels the run that is still checking the older commit. A push to `main` is grouped by its own commit, so a check on `main` is never cancelled halfway.
 
 **Permissions.** `permissions: contents: read`, and no secrets. The token GitHub gives the workflow can only read the code. That is also what GitHub gives pull requests from forks, so they are checked the same way. Each job has a 15-minute timeout, so a hung service test cannot run for hours.
