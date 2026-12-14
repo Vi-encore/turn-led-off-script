@@ -160,5 +160,6 @@ Run them as `.venv\Scripts\python scripts\<name>.py`.
 
 ## 🔮 Next
 
+- GitHub Actions: tests on every pull request, a free AI review comment (GitHub Models), and releases built and published automatically from a version tag.
 - Screen-color sync for video and games.
 - After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.
