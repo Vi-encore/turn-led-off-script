@@ -347,6 +347,11 @@ The service needs nothing else from the PC: without Night Light's registry data 
 
 **How long it takes.** On the first green run (PR #5) with warm caches, each job took under a minute: `service` about 40 s (pytest itself 5 s), `app` about 50 s (the real-service test under 1 s).
 
+**Docs-only pull requests skip the checks.** An archive PR or a README fix cannot break a test, but it would still wait for two Windows runners. A first job, `changes` (on `ubuntu-latest`, a few seconds), lists the PR's changed files with `git diff --name-only base...head`. When all of them are under `openspec/` or `docs/`, or end in `.md`, it outputs `code=false`, and `service` and `app` are skipped by their `if:`.
+- **Why not `paths-ignore` on the trigger.** Then the workflow would not start at all, and the two *required* checks would never report: the PR would wait for them forever. A job skipped by its condition, on the other hand, reports success, so the ruleset is satisfied.
+- **What always runs in full:** any other file, including the workflows themselves (so a broken `ci.yml` cannot slip through as "docs"); every push to `main`, manual run, and the release workflow's call, because `changes` answers `code=true` for every event except `pull_request`.
+- **Fail safe.** The condition is `!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')`: if listing the files fails, the checks run instead of being skipped. `!cancelled()` is needed because a job whose `needs` failed is otherwise skipped without evaluating its own condition.
+
 **Concurrency.** Runs are grouped by PR number. A new push to a PR cancels the run that is still checking the older commit. A push to `main` is grouped by its own commit, so a check on `main` is never cancelled halfway. The group name starts with `github.workflow`, which in a called workflow is the caller's name (`Release`), so a release's checks never queue behind the CI run of the same commit on `main`.
 
 **Permissions.** `permissions: contents: read`, and no secrets. The token GitHub gives the workflow can only read the code. That is also what GitHub gives pull requests from forks, so they are checked the same way. Each job has a 15-minute timeout, so a hung service test cannot run for hours.
