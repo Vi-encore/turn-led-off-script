@@ -9,7 +9,7 @@
 ## 2. Main process
 
 - [x] 2.1 Add `getAppearance` / `setAppearance` handlers in `ipc.ts` with input checks, saving the settings and calling an `onAppearanceChanged` hook; verify with `ipc.test.ts` cases for a valid patch, a bad theme and a bad hex
-- [ ] 2.2 In `index.ts`: set `nativeTheme.themeSource` from the settings before creating windows and on every change; read the Windows accent with `systemPreferences.getAccentColor()`; on `accent-color-changed`, `nativeTheme` `updated` and window show, re-read it and broadcast when the resolved info changed; verify with `npm run typecheck` and by switching the Windows accent while `npm run dev` runs (scratch user data dir)
+- [x] 2.2 In `index.ts`: set `nativeTheme.themeSource` from the settings before creating windows and on every change; read the Windows accent with `systemPreferences.getAccentColor()`; on `accent-color-changed`, `nativeTheme` `updated` and window show, re-read it and broadcast when the resolved info changed; verify with `npm run typecheck` and by switching the Windows accent while `npm run dev` runs (scratch user data dir)
 - [x] 2.3 Pass the resolved accent in the page query from `loadView`; expose the three methods in the preload; verify the preload exposes only these new members (`npm test`)
 - [x] 2.4 Check that the tray outline still follows the taskbar when the app theme is light on a dark taskbar (and the reverse); if `themeSource` leaks into `shouldUseDarkColorsForSystemIntegratedUI`, read the taskbar mode from the registry instead and cover that with a test
 
@@ -29,7 +29,7 @@
 ## 5. Integration checks
 
 - [x] 5.1 Run `npm test`, `npm run typecheck` and `openspec validate --specs --strict`; all pass
-- [ ] 5.2 In `npm run dev` with a scratch `--user-data-dir`: walk through every scenario of the control-window and tray deltas (light/dark/system, preset, custom drag, Windows accent change, restart keeps settings, tray panel follows, tray outline unchanged)
+- [x] 5.2 In `npm run dev` with a scratch `--user-data-dir`: walk through every scenario of the control-window and tray deltas (light/dark/system, preset, custom drag, Windows accent change, restart keeps settings, tray panel follows, tray outline unchanged)
 
 ## Workflow follow-up
 
