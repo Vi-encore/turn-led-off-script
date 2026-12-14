@@ -158,6 +158,7 @@ Every pull request to `main` (and every push to `main`) runs the **CI** workflow
 - **Results:** in the PR's checks box. A green check means both passed. For a red one, click *Details*: the failed step (`pytest`, `typecheck` or `test`) is marked, and its log names the failing test.
 - **Rerun:** on the run's page, *Re-run failed jobs*. A new push to the PR cancels the older run by itself.
 - **Both checks are required:** the "Protect main" ruleset blocks merging until they pass, and the branch must be up to date with `main` (use *Update branch* on the PR if it is behind).
+- **Docs-only pull requests skip them:** when a PR changes only files under `openspec/` or `docs/`, or `.md` files (an archive PR, a README fix), both checks show as *Skipped*, which counts as passed. Any other file, including a workflow, runs them in full; pushes to `main` and releases always do.
 - There is no automated AI review: GitHub Models, which it was planned on, was retired. Review big changes locally with `/code-review`. How an automated one could be added is in [docs/app/walkthrough.md](docs/app/walkthrough.md#ai-review-not-automated).
 
 ## 🚀 Releases

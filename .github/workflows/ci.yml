@@ -24,7 +24,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides whether the Windows checks are needed. A pull request that only
+  # touches docs or planning (openspec/**, docs/**, *.md) skips them: a job
+  # skipped by its `if` reports success, so the required checks still pass.
+  # Everything else, and every push to main, manual run or release call,
+  # gets the full checks.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - id: files
+        name: List changed files
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE...$HEAD")
+          echo "$files"
+          code=$(printf '%s\n' "$files" | awk '
+            NF == 0 { next }
+            { seen = 1 }
+            $0 !~ /^(openspec|docs)\// && $0 !~ /\.md$/ { other = 1 }
+            END { print (seen && !other) ? "false" : "true" }')
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Full checks needed: $code"
+
   service:
+    # Skipped only when `changes` succeeded and found docs-only changes; if
+    # `changes` failed, the checks run anyway (fail safe).
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     # The service is Windows-only (winreg, pywin32, WinRT through bleak).
     runs-on: windows-latest
     timeout-minutes: 15
@@ -44,6 +87,8 @@ jobs:
         run: python -m pytest
 
   app:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     # Windows too: the app tests start the real service (see LED_SERVICE_PYTHON).
     runs-on: windows-latest
     timeout-minutes: 15
