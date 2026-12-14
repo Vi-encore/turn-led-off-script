@@ -320,3 +320,51 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 **Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing and auto-update are later work.
 
 **Releases.** Installers are published as [GitHub Releases](https://github.com/Vi-encore/turn-led-off-script/releases). A release has a `vX.Y.Z` tag on a commit of `main` (the version in `app/package.json`), and one asset: the installer built with `npm run dist` from that clean commit, renamed from `LED Strip Setup X.Y.Z.exe` to `LED-Strip-Setup-X.Y.Z.exe` (no spaces, so the download URL stays clean). Before publishing, the installer is checked for anything private: the real strip address, `.env`, local settings. The README links to `releases/latest`, so it never needs a version bump. An update is the new installer run over the old one.
+
+---
+
+## 11. Continuous integration
+
+File: [.github/workflows/ci.yml](../../.github/workflows/ci.yml). The plan is in `openspec/changes/add-pr-ci/`.
+
+Every pull request to `main`, every new push to it, and every push to `main` start the workflow **CI**. It has two jobs, and each shows up on the PR as its own check: **`CI / service`** and **`CI / app`**. They run in parallel on GitHub's hosted runners. The repository is public, so the minutes are free.
+
+| Job | Steps |
+| --- | --- |
+| `service` | Python 3.13 → `pip install -r requirements-dev.txt` → `python -m pytest` |
+| `app` | Node 24 and Python 3.13 → `pip install -r requirements.txt` → check that Python can import `service` → `npm ci` → `npm run typecheck` → `npm test` |
+
+**Why both jobs run on Windows.** The service is Windows-only: `night_light.py` imports `winreg` at the top, `pywin32` installs only on Windows, and bleak uses WinRT there, so pytest cannot even collect the tests on Linux. The app job could run on Linux, but it starts the real service (below), and its path tests use `C:\…` paths. One OS that matches the product is simpler than saving a minute per run.
+
+**The real service in the app job.** `serviceProcess.test.ts` starts `python -m service` with one strip whose connection is switched off (`released`), so it never touches Bluetooth, which a hosted runner does not have. The runner has no `.venv`, and the test skips itself when its Python is missing. A skipped test would make CI green without checking anything, so the job:
+- installs the service's runtime requirements with `setup-python`, and passes that interpreter to the tests through `LED_SERVICE_PYTHON`, the same override developers use (section 3.4). No test code had to change;
+- fails early in the step "Check the service Python" if that interpreter is missing or cannot import `service`;
+- runs vitest with `--reporter=verbose`, so the log lists the real-service test as passed (✓), not skipped (↓). The second real-service test, for the built `led-service.exe`, stays skipped: CI does not build the exe.
+
+The service needs nothing else from the PC: without Night Light's registry data it counts Night Light as off.
+
+**Caches.** `setup-python` (`cache: pip`) and `setup-node` (`cache: npm`, keyed on `app/package-lock.json`) keep downloaded packages between runs, so a run mostly spends time on the tests. npm 11 does not run dependencies' install scripts unless they are approved, so `npm ci` does not download the Electron binary. The tests do not need it: none of them imports `electron`, and the type check uses only its type definitions.
+
+**Concurrency.** Runs are grouped by PR number. A new push to a PR cancels the run that is still checking the older commit. A push to `main` is grouped by its own commit, so a check on `main` is never cancelled halfway.
+
+**Permissions.** `permissions: contents: read`, and no secrets. The token GitHub gives the workflow can only read the code. That is also what GitHub gives pull requests from forks, so they are checked the same way. Each job has a 15-minute timeout, so a hung service test cannot run for hours.
+
+**Reading the results.** On the PR, the checks box shows both jobs. Open a failed one with *Details*: the failed step is marked red and its name says what broke (`pytest`, `typecheck` or `test`), and the log names the failing test. *Re-run failed jobs* on the run page starts only the failed job again, for example after a flaky network. The workflow can also be started by hand from the *Actions* tab (*Run workflow*).
+
+### AI review: not automated
+
+The original plan had a second workflow: an AI reviewer that comments on every PR, for free, through **GitHub Models** with the workflow's own `GITHUB_TOKEN`. That is no longer possible: GitHub retired GitHub Models, including its inference API, on 2026-07-30 ([changelog](https://github.blog/changelog/2026-07-30-github-models-is-now-retired/)). For now there is no automated AI review. For big changes, a deeper review runs locally with `/code-review` in Claude Code.
+
+If an automated review is wanted later, these are the realistic ways:
+
+1. **GitHub Copilot through `actions/ai-inference`.** The action now runs the Copilot CLI ([README](https://github.com/actions/ai-inference)). The workflow installs it (`npm install -g @github/copilot`), and the action authenticates with a Copilot user's token stored as a repository secret (`COPILOT_GITHUB_TOKEN`). The `GITHUB_TOKEN` alone is not enough any more. Requests count against that user's Copilot plan, so check its limits first.
+2. **Another model provider with an API key**, for example Microsoft Foundry, which GitHub names as the replacement for GitHub Models, or any provider with a free tier. The key is stored as a repository secret, and a small script sends the diff to the provider's API.
+
+Whichever is chosen, the workflow would:
+- run on `pull_request` (skipping drafts), with `concurrency` that cancels the review of an older push;
+- need `permissions: { contents: read, pull-requests: write }` to post the comment, and the secret above;
+- build the input from `git diff` against the base branch, leaving out `openspec/` and lock files, and cut it to the model's input limit;
+- use a short system prompt made from `CLAUDE.md`'s rules: code and docs in English, UI texts in both Ukrainian and English, and no MAC address other than `12:34:56:78:9A:BC`;
+- post one comment and update it on later pushes (found by a hidden marker in its text), instead of adding a new comment each time.
+
+**Secrets and forks.** GitHub does not give secrets to `pull_request` runs from forks, so such a review would only work for the author's own branches. Do not switch it to `pull_request_target` to get around that: that event runs with the secrets, and checking out the fork's code in it is the classic way to leak them.

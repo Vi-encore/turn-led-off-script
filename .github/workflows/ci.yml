@@ -1,0 +1,89 @@
+# Checks for every pull request to main and every push to main.
+# Why it is built this way: docs/app/walkthrough.md, "Continuous integration".
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only token, no secrets: safe for pull requests from forks too.
+permissions:
+  contents: read
+
+# A new push to a PR cancels its older run; every commit on main gets its own
+# group (its SHA), so runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  service:
+    # The service is Windows-only (winreg, pywin32, WinRT through bleak).
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: pytest
+        run: python -m pytest
+
+  app:
+    # Windows too: the app tests start the real service (see LED_SERVICE_PYTHON).
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      # Runtime requirements only: enough for `python -m service`.
+      - id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install service requirements
+        working-directory: .
+        run: python -m pip install -r requirements.txt
+
+      # The real-service test is skipped when its Python is missing; fail
+      # loudly instead, so CI never passes with that test silently skipped.
+      - name: Check the service Python
+        shell: pwsh
+        run: |
+          $python = '${{ steps.python.outputs.python-path }}'
+          if (-not (Test-Path $python)) { throw "Python not found at $python" }
+          & $python -c "import service; print('service imports OK')"
+        working-directory: .
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: typecheck
+        run: npm run typecheck
+
+      - name: test
+        run: npm test -- --reporter=verbose
+        env:
+          LED_SERVICE_PYTHON: ${{ steps.python.outputs.python-path }}
