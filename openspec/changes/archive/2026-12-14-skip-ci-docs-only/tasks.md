@@ -11,4 +11,4 @@
 
 ## 3. Integration checks
 
-- [ ] 3.1 Open the PR for this change (it touches a workflow, so both checks must run in full and pass); verify on the PR's checks page
+- [x] 3.1 Open the PR for this change (it touches a workflow, so both checks must run in full and pass); verify on the PR's checks page
