@@ -1,3 +1,4 @@
+import type { AppearanceInfo, AppearancePatch } from './appearance'
 import type { ErrorInfo, LedState, ScanResult, Target } from './protocol'
 import type { StripsOp, StripsSettings } from './strips'
 
@@ -57,6 +58,11 @@ export interface LedApi {
   setLanguage(setting: LanguageSetting): Promise<LanguageInfo>
   /** The language changed (in this or another window). */
   onLanguage(listener: (info: LanguageInfo) => void): () => void
+  getAppearance(): Promise<AppearanceInfo>
+  /** Change the theme, the accent or both; saved and announced to every window. */
+  setAppearance(patch: AppearancePatch): Promise<AppearanceInfo>
+  /** The theme or accent changed (in a window, or the Windows accent). */
+  onAppearance(listener: (info: AppearanceInfo) => void): () => void
   /** Whether Windows starts the app at sign-in. */
   getAutostart(): Promise<boolean>
   setAutostart(enabled: boolean): Promise<boolean>
@@ -92,6 +98,9 @@ export const Channels = {
   getLanguage: 'app:get-language',
   setLanguage: 'app:set-language',
   language: 'app:language',
+  getAppearance: 'app:get-appearance',
+  setAppearance: 'app:set-appearance',
+  appearance: 'app:appearance',
   getAutostart: 'app:get-autostart',
   setAutostart: 'app:set-autostart',
   showMainWindow: 'app:show-main-window',

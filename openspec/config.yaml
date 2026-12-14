@@ -13,7 +13,8 @@ context: |
   Architecture (decided):
   - Electron + React (Vite) UI: main window with tabs per group/strip and a
     "My strips" section, tray popup with quick controls, autostart through a
-    Task Scheduler logon task, light/dark theme (accent color later).
+    Task Scheduler logon task, theme (system/light/dark) and accent
+    color (as in Windows, presets or custom).
   - Python sidecar service (bleak, WinRT under the hood) that owns BLE and
     Windows integration: a persistent connection to every strip, Night Light
     sync (registry blob in CloudStore), turning strips off on PC shutdown
@@ -25,6 +26,14 @@ context: |
     share settings (%APPDATA%\led-strip-app) and the single-instance lock;
     the installed app owns the startup task. Development still runs the
     service with the repo .venv.
+  - Next: GitHub Actions automation, free of the author's Claude plan:
+    (1) CI on every PR: pytest, npm test, npm run typecheck; (2) an AI
+    review comment on PRs through GitHub Models (actions/ai-inference with
+    GITHUB_TOKEN, models: read), no external keys; a deeper review stays
+    local (/code-review) for big changes; (3) releases built and published
+    by a workflow when a vX.Y.Z tag is pushed on main (windows-latest,
+    npm run dist, check for the real MAC via a repo secret, asset
+    LED-Strip-Setup-X.Y.Z.exe). Until then releases are made by hand.
   - Later phases: screen-color sync for video/games (Electron
     desktopCapturer); installers are published as GitHub Releases (v0.1.0 first). After all planned features: rewrite the
     desktop app from Electron to Tauri (Rust + WebView2) for a much smaller

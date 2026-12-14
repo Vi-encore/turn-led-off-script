@@ -1,16 +1,34 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import {
+  DEFAULT_ACCENT,
+  isThemeSetting,
+  parseAccentSetting,
+  type AccentSetting,
+  type ThemeSetting,
+} from '@shared/appearance'
 import { LANGUAGE_SETTINGS, type LanguageSetting } from '@shared/api'
 import { MAC_RE, MAX_NAME_LENGTH, type GroupSetting, type StripSetting, type StripsSettings } from '@shared/strips'
 
 export interface AppSettings extends StripsSettings {
   /** Window language; `auto` follows the Windows display-language list on every start. */
   language: LanguageSetting
+  /** Window theme; `system` follows the Windows app mode. */
+  theme: ThemeSetting
+  /** Accent color: `system` follows the Windows accent, otherwise `#rrggbb`. */
+  accent: AccentSetting
   /** The "still running in the tray" notification was shown once already. */
   trayHintShown: boolean
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { strips: [], groups: [], language: 'auto', trayHintShown: false }
+export const DEFAULT_SETTINGS: AppSettings = {
+  strips: [],
+  groups: [],
+  language: 'auto',
+  theme: 'system',
+  accent: DEFAULT_ACCENT,
+  trayHintShown: false,
+}
 
 type Raw = Record<string, unknown>
 
@@ -64,6 +82,8 @@ function sanitize(raw: unknown): AppSettings {
     language: LANGUAGE_SETTINGS.includes(v.language as LanguageSetting)
       ? (v.language as LanguageSetting)
       : DEFAULT_SETTINGS.language,
+    theme: isThemeSetting(v.theme) ? v.theme : DEFAULT_SETTINGS.theme,
+    accent: parseAccentSetting(v.accent) ?? DEFAULT_SETTINGS.accent,
     trayHintShown: v.trayHintShown === true,
   }
 }

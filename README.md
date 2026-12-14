@@ -79,7 +79,7 @@ Closing stdin (Ctrl+Z, then Enter) also stops the service. To run it in the back
 
 ## 🖥 Electron App
 
-A desktop app for the strips: a window with connection status, power, color, brightness and Night Light sync, a "My strips" section to add strips and make groups, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
+A desktop app for the strips: a window with connection status, power, color, brightness and Night Light sync, a "My strips" section to add strips and make groups, plus a tray icon with a quick panel. The window is in Ukrainian or English: by default it follows the Windows display language (Ukrainian if it comes before English in the list, otherwise English), and the language can be changed at the bottom of the window. In the "Appearance" card below it you pick the theme (system default, light or dark) and the accent color (as in Windows, one of 8 colors, or your own); both apply to the window and the tray panel at once. The app starts the LED service itself, so **do not run `pythonw -m service` at the same time**: the strip accepts only one Bluetooth connection.
 
 ### Install
 
@@ -118,7 +118,7 @@ In development the app runs `.venv\Scripts\python.exe -m service` from the repo 
 
 | What | Where |
 | --- | --- |
-| App settings (strips, groups, their checkboxes, language, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` (the first version's file is kept once as `settings.v1.json`) |
+| App settings (strips, groups, their checkboxes, language, theme, accent color, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` (the first version's file is kept once as `settings.v1.json`) |
 | App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
 | How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
 
@@ -160,5 +160,6 @@ Run them as `.venv\Scripts\python scripts\<name>.py`.
 
 ## 🔮 Next
 
-- Screen-color sync for video and games; theme and accent color.
+- GitHub Actions: tests on every pull request, a free AI review comment (GitHub Models), and releases built and published automatically from a version tag.
+- Screen-color sync for video and games.
 - After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

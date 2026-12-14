@@ -1,4 +1,11 @@
 import { Channels, LANGUAGE_SETTINGS, type LanguageInfo, type LanguageSetting, type ServiceStatus } from '@shared/api'
+import {
+  isThemeSetting,
+  parseAccentSetting,
+  resolveAccent,
+  type AppearanceInfo,
+  type AppearancePatch,
+} from '@shared/appearance'
 import type { IpcResult } from '@shared/ipcResult'
 import { randomUUID } from 'node:crypto'
 import type { ErrorCode, LedState, ScanResult, Target } from '@shared/protocol'
@@ -84,6 +91,30 @@ export function changeStrips(
   return result
 }
 
+/** What the window needs to paint: the settings plus what they mean right now. */
+export function appearanceInfo(settings: SettingsStore, systemAccent: string | null): AppearanceInfo {
+  const { theme, accent } = settings.current
+  return { theme, accent, resolvedAccent: resolveAccent(accent, systemAccent), systemAccent }
+}
+
+/** `{theme?, accent?}` with at least one valid field and nothing else. */
+export function parseAppearancePatch(value: unknown): AppearancePatch {
+  const v = (typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {}) as Record<string, unknown>
+  const keys = Object.keys(v)
+  check(keys.length > 0 && keys.every((k) => k === 'theme' || k === 'accent'), 'patch must have theme and/or accent')
+  const patch: AppearancePatch = {}
+  if ('theme' in v) {
+    check(isThemeSetting(v.theme), 'theme must be system, light or dark')
+    patch.theme = v.theme as AppearancePatch['theme']
+  }
+  if ('accent' in v) {
+    const accent = parseAccentSetting(v.accent)
+    check(accent !== null, 'accent must be "system" or #rrggbb')
+    patch.accent = accent!
+  }
+  return patch
+}
+
 export interface IpcDeps {
   supervisor: Supervisor
   settings: SettingsStore
@@ -94,12 +125,26 @@ export interface IpcDeps {
   hidePopup?: () => void
   /** After a language change: tell every window and rebuild the tray. */
   onLanguageChanged?: (info: LanguageInfo) => void
+  /** The current Windows accent as #rrggbb, or null; read on every call. */
+  systemAccent?: () => string | null
+  /** After a theme or accent change: apply the theme and tell every window. */
+  onAppearanceChanged?: (info: AppearanceInfo) => void
   /** After the strips or groups changed: tell every window and rebuild the tray. */
   onStripsChanged?: (strips: StripsSettings) => void
 }
 
 export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
-  const { supervisor, settings, systemLanguages = () => [], autostart, showMainWindow, hidePopup, onLanguageChanged } = deps
+  const {
+    supervisor,
+    settings,
+    systemLanguages = () => [],
+    systemAccent = () => null,
+    autostart,
+    showMainWindow,
+    hidePopup,
+    onLanguageChanged,
+    onAppearanceChanged,
+  } = deps
   const on = <A extends unknown[], T>(channel: string, fn: (...args: A) => T | Promise<T>) =>
     ipc.handle(channel, (_event, ...args) => wrap(() => fn(...(args as A))))
 
@@ -156,6 +201,15 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
     settings.update({ language: setting as LanguageSetting })
     const info = languageInfo()
     onLanguageChanged?.(info)
+    return info
+  })
+
+  on(Channels.getAppearance, () => appearanceInfo(settings, systemAccent()))
+
+  on(Channels.setAppearance, (patch: unknown) => {
+    settings.update(parseAppearancePatch(patch))
+    const info = appearanceInfo(settings, systemAccent())
+    onAppearanceChanged?.(info)
     return info
   })
 

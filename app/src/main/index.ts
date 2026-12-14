@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeTheme, systemPreferences } from 'electron'
 import { Channels, type Language } from '@shared/api'
+import { parseWindowsAccent, type AppearanceInfo } from '@shared/appearance'
 import { Autostart, startedHidden } from './autostart'
-import { changeStrips, registerIpc } from './ipc'
+import { appearanceInfo, changeStrips, registerIpc } from './ipc'
 import { resolveLanguage } from './language'
 import { APP_USER_MODEL_ID, hasUserDataDir, pinnedUserData } from './identity'
 import { createFileLog } from './logger'
@@ -93,15 +94,53 @@ const webPreferences = {
   sandbox: true,
 }
 
-/** Both windows load the same page; `?view=popup` renders the tray panel. */
+/**
+ * Both windows load the same page; `?view=popup` renders the tray panel.
+ * `accent` lets the page paint the accent before its first frame; later
+ * changes arrive with the `appearance` broadcast.
+ */
 function loadView(win: BrowserWindow, view: 'main' | 'popup'): void {
   // Links must never open inside the app.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const query = { view, accent: currentAppearance().resolvedAccent }
   if (process.env.ELECTRON_RENDERER_URL) {
-    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?view=${view}`)
+    void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?${new URLSearchParams(query)}`)
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { query })
   }
+}
+
+/** The Windows accent as #rrggbb, or null if Windows gives none (or the call fails). */
+function readSystemAccent(): string | null {
+  try {
+    return parseWindowsAccent(systemPreferences.getAccentColor())
+  } catch {
+    return null
+  }
+}
+
+function currentAppearance(): AppearanceInfo {
+  return appearanceInfo(settings, readSystemAccent())
+}
+
+/** Background behind the page before it paints, matching the theme in effect. */
+const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#17171a' : '#f4f4f6')
+
+/** What the windows were last told, to broadcast only real changes. */
+let lastAppearance = ''
+
+/**
+ * Apply the theme and tell the windows, if anything changed. `themeSource`
+ * makes Chromium report the chosen mode to `prefers-color-scheme` in every
+ * window, so the CSS needs no other switch.
+ */
+function publishAppearance(info: AppearanceInfo = currentAppearance()): void {
+  if (nativeTheme.themeSource !== info.theme) nativeTheme.themeSource = info.theme
+  const key = JSON.stringify(info)
+  if (key === lastAppearance) return
+  lastAppearance = key
+  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setBackgroundColor(windowBackground())
+  broadcast(Channels.appearance, info)
 }
 
 function currentLanguage(): Language {
@@ -122,6 +161,7 @@ function createWindow(show: boolean): void {
     show: false,
     autoHideMenuBar: true,
     title: 'LED Strip',
+    backgroundColor: windowBackground(),
     // The installed app's windows take the icon from its exe; the
     // development version runs electron.exe, so it is set here.
     ...(app.isPackaged ? {} : { icon: join(app.getAppPath(), 'resources', 'icon.ico') }),
@@ -129,6 +169,8 @@ function createWindow(show: boolean): void {
   })
   if (show) mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => (mainWindow = null))
+  // Some Windows builds miss the accent event: check again whenever the window shows.
+  mainWindow.on('show', () => publishAppearance())
   mainWindow.on('query-session-end', onQuerySessionEnd)
   mainWindow.on('session-end', onSessionEnd)
 
@@ -169,9 +211,10 @@ function createPopup(): BrowserWindow {
     alwaysOnTop: true,
     title: 'LED Strip',
     // No white flash before the page paints, in either theme.
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17171a' : '#f4f4f6',
+    backgroundColor: windowBackground(),
     webPreferences,
   })
+  popup.on('show', () => publishAppearance())
   // Alt+F4 on the panel: hide it instead, keep it for next time.
   popup.on('close', (event) => {
     if (quitting) return
@@ -234,6 +277,8 @@ function startService(): void {
       broadcast(Channels.language, info)
       tray?.refresh()
     },
+    systemAccent: readSystemAccent,
+    onAppearanceChanged: publishAppearance,
     onStripsChanged,
   })
   log(`starting service: ${service.command} (settings ${JSON.stringify(settings.current)})`)
@@ -314,6 +359,11 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     log(`Electron ready, ${since()}`)
     log(`system languages: ${app.getPreferredSystemLanguages().join(', ')}`)
+    // Before any window exists, so each opens in the chosen theme.
+    publishAppearance()
+    // The Windows accent or app mode changed while we run.
+    systemPreferences.on('accent-color-changed', () => publishAppearance())
+    nativeTheme.on('updated', () => publishAppearance())
     checkAutostart()
     createTray()
     const hidden = startedHidden(process.argv)

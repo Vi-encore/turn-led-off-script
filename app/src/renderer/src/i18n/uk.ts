@@ -106,4 +106,23 @@ export const uk: Messages = {
     title: 'Мова',
     system: (current) => `Як у системі (${current})`,
   },
+  appearance: {
+    title: 'Вигляд',
+    theme: 'Тема',
+    themes: { system: 'Як у системі', light: 'Світла', dark: 'Темна' },
+    accent: 'Акцентний колір',
+    windowsAccent: 'Як у Windows',
+    windowsAccentNone: 'Windows не повідомляє свого акцентного кольору.',
+    custom: 'Свій колір',
+    presets: {
+      violet: 'Фіолетовий',
+      blue: 'Синій',
+      cyan: 'Блакитний',
+      teal: 'Бірюзовий',
+      green: 'Зелений',
+      orange: 'Помаранчевий',
+      red: 'Червоний',
+      pink: 'Рожевий',
+    },
+  },
 }

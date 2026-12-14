@@ -1,5 +1,7 @@
-/* Minimal, follows the OS light/dark setting. A theme switch and accent
-   color come in a later change; everything themable is a variable here. */
+/* Everything themable is a variable here. Light or dark comes from
+   prefers-color-scheme, which the main process points at the user's theme
+   choice; --accent and --on-accent are set from the accent choice by
+   lib/accent.ts. The values below are the defaults. */
 :root {
   color-scheme: light dark;
   --bg: #f4f4f6;
@@ -8,6 +10,8 @@
   --muted: #6b6b75;
   --border: #e3e3e8;
   --accent: #6c5ce7;
+  /* Text and marks on an accent background: white or dark, whichever reads better. */
+  --on-accent: #fff;
   --ok: #2fb36d;
   --warn: #e0a020;
   --error: #e0524a;
@@ -102,7 +106,7 @@ body {
   background: #fff;
   transition: transform 0.15s;
 }
-.switch-on .switch-knob { transform: translateX(20px); }
+.switch-on .switch-knob { transform: translateX(20px); background: var(--on-accent); }
 
 /* Color */
 .swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); }
@@ -163,7 +167,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .row-end { display: flex; justify-content: flex-end; gap: 6px; }
 .swatch.small { width: 16px; height: 16px; flex: none; }
 .button.small { padding: 3px 9px; font-size: 12px; }
-.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .button.danger { border-color: var(--error); color: var(--error); }
 .input {
   border: 1px solid var(--border);
@@ -194,7 +198,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   cursor: pointer;
 }
 .tab .dot { width: 8px; height: 8px; }
-.tab-selected { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tab-selected { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* Lists: group members, strips, tray rows */
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -262,6 +266,40 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 [data-view='popup'] .app { gap: 8px; padding: 10px; }
 [data-view='popup'] .card { padding: 10px 12px; gap: 8px; }
 [data-view='popup'] .picker .react-colorful { height: 110px; }
+
+/* Appearance card */
+.stack-tight { display: flex; flex-direction: column; gap: 8px; }
+.accent-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.accent-swatch {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+/* Custom, nothing picked yet: a hue wheel says "any color". */
+.accent-custom { background: conic-gradient(#e0475b, #e7c22a, #2f9e55, #119fc2, #6c5ce7, #d1449c, #e0475b); }
+.accent-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 3px 10px 3px 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.accent-system:disabled { opacity: 0.5; cursor: default; }
+.accent-dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); flex: none; }
+/* The chosen swatch: a gap in the card color, then a ring in the text color. */
+.accent-swatch[aria-checked='true'], .accent-system[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--text);
+}
+.accent-swatch:focus-visible, .accent-system:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
 /* Toasts */
 .toasts { position: fixed; left: 16px; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; }
