@@ -106,4 +106,23 @@ export const en: Messages = {
     title: 'Language',
     system: (current) => `System default (${current})`,
   },
+  appearance: {
+    title: 'Appearance',
+    theme: 'Theme',
+    themes: { system: 'System default', light: 'Light', dark: 'Dark' },
+    accent: 'Accent color',
+    windowsAccent: 'As in Windows',
+    windowsAccentNone: 'Windows does not report an accent color.',
+    custom: 'Custom color',
+    presets: {
+      violet: 'Violet',
+      blue: 'Blue',
+      cyan: 'Cyan',
+      teal: 'Teal',
+      green: 'Green',
+      orange: 'Orange',
+      red: 'Red',
+      pink: 'Pink',
+    },
+  },
 }

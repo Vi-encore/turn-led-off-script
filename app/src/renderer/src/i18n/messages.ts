@@ -1,5 +1,7 @@
 import type { Language, RestartReason } from '@shared/api'
+import type { ThemeSetting } from '@shared/appearance'
 import type { Connection, ErrorCode } from '@shared/protocol'
+import type { AccentPreset } from '../lib/accent'
 
 /**
  * Every text the window shows. Each language file is typed as `Messages`,
@@ -106,6 +108,19 @@ export interface Messages {
     title: string
     /** The "follow Windows" option; `current` is the language name it means now. */
     system(current: string): string
+  }
+  appearance: {
+    title: string
+    theme: string
+    themes: Record<ThemeSetting, string>
+    accent: string
+    /** The "follow the Windows accent" choice. */
+    windowsAccent: string
+    /** Why that choice is unavailable. */
+    windowsAccentNone: string
+    custom: string
+    /** Names of the preset colors, for screen readers and tooltips. */
+    presets: Record<AccentPreset['id'], string>
   }
 }
 

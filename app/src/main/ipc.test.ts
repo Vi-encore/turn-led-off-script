@@ -23,6 +23,7 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const hidePopup = vi.fn()
   const onLanguageChanged = vi.fn()
   const onStripsChanged = vi.fn()
+  const onAppearanceChanged = vi.fn()
   registerIpc(ipc, {
     supervisor,
     settings,
@@ -32,9 +33,11 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
     hidePopup,
     onLanguageChanged,
     onStripsChanged,
+    systemAccent: () => '#0078d4',
+    onAppearanceChanged,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
-  return { call, request, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged }
+  return { call, request, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged, onAppearanceChanged }
 }
 
 describe('registerIpc', () => {
@@ -53,6 +56,8 @@ describe('registerIpc', () => {
         Channels.changeStrips,
         Channels.getLanguage,
         Channels.setLanguage,
+        Channels.getAppearance,
+        Channels.setAppearance,
         Channels.getAutostart,
         Channels.setAutostart,
         Channels.showMainWindow,
@@ -165,6 +170,42 @@ describe('registerIpc', () => {
     const { call, onLanguageChanged } = setup()
     await call(Channels.setLanguage, 'en')
     expect(onLanguageChanged).toHaveBeenCalledWith({ setting: 'en', resolved: 'en', system: 'uk' })
+  })
+
+  it('reports the appearance with what the accent means now', async () => {
+    const { call } = setup()
+    expect(await call(Channels.getAppearance)).toEqual({
+      ok: true,
+      value: { theme: 'system', accent: '#6c5ce7', resolvedAccent: '#6c5ce7', systemAccent: '#0078d4' },
+    })
+  })
+
+  it('saves a theme and accent change and tells the app', async () => {
+    const { call, update, onAppearanceChanged } = setup()
+    const expected = { theme: 'dark', accent: 'system', resolvedAccent: '#0078d4', systemAccent: '#0078d4' }
+    expect(await call(Channels.setAppearance, { theme: 'dark', accent: 'system' })).toEqual({ ok: true, value: expected })
+    expect(update).toHaveBeenCalledWith({ theme: 'dark', accent: 'system' })
+    expect(onAppearanceChanged).toHaveBeenCalledWith(expected)
+  })
+
+  it('lower-cases a picked accent', async () => {
+    const { call, update } = setup()
+    await call(Channels.setAppearance, { accent: '#2FB36D' })
+    expect(update).toHaveBeenCalledWith({ accent: '#2fb36d' })
+  })
+
+  it.each([
+    ['a bad theme', { theme: 'neon' }],
+    ['a bad hex', { accent: '#12345' }],
+    ['an empty patch', {}],
+    ['an unknown field', { theme: 'dark', language: 'en' }],
+    ['not an object', 'dark'],
+  ])('rejects %s without saving', async (_name, patch) => {
+    const { call, update, onAppearanceChanged } = setup()
+    const result = (await call(Channels.setAppearance, patch)) as { ok: false; error: { code: string } }
+    expect(result.error.code).toBe('invalid_args')
+    expect(update).not.toHaveBeenCalled()
+    expect(onAppearanceChanged).not.toHaveBeenCalled()
   })
 
   it('reads and changes autostart', async () => {

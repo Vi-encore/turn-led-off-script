@@ -48,6 +48,35 @@ describe('SettingsStore', () => {
     expect(new SettingsStore(file).load().language).toBe('en')
   })
 
+  it('remembers the theme and accent', () => {
+    new SettingsStore(file).update({ theme: 'dark', accent: '#2FB36D' })
+    const loaded = new SettingsStore(file).load()
+    expect(loaded.theme).toBe('dark')
+    expect(loaded.accent).toBe('#2fb36d')
+  })
+
+  it('gives a file from before the appearance settings the defaults, keeping the rest', () => {
+    writeRaw({ strips: [strip({ name: 'Table' })], groups: [], language: 'en', trayHintShown: true })
+    const loaded = new SettingsStore(file).load()
+    expect(loaded.theme).toBe('system')
+    expect(loaded.accent).toBe(DEFAULT_SETTINGS.accent)
+    expect(loaded.strips).toEqual([strip({ name: 'Table' })])
+    expect(loaded.language).toBe('en')
+    expect(loaded.trayHintShown).toBe(true)
+  })
+
+  it('replaces an invalid theme or accent with the default', () => {
+    writeRaw({ strips: [], groups: [], theme: 'neon', accent: 'purple' })
+    const loaded = new SettingsStore(file).load()
+    expect(loaded.theme).toBe(DEFAULT_SETTINGS.theme)
+    expect(loaded.accent).toBe(DEFAULT_SETTINGS.accent)
+  })
+
+  it('keeps "system" as the accent', () => {
+    new SettingsStore(file).update({ accent: 'system' })
+    expect(new SettingsStore(file).load().accent).toBe('system')
+  })
+
   it('falls back to defaults for a broken file', () => {
     writeRaw({})
     writeFileSync(file, '{not json')
@@ -73,7 +102,12 @@ describe('migration from the first format', () => {
   it('turns the remembered strip into the first strip and keeps a copy', () => {
     writeRaw({ address: ADDR.toLowerCase(), nightLightSync: true, language: 'uk', trayHintShown: true })
     const loaded = new SettingsStore(file).load()
-    expect(loaded).toEqual({ strips: [strip({ nightLight: true })], groups: [], language: 'uk', trayHintShown: true })
+    expect(loaded).toEqual({
+      ...DEFAULT_SETTINGS,
+      strips: [strip({ nightLight: true })],
+      language: 'uk',
+      trayHintShown: true,
+    })
     expect(JSON.parse(readFileSync(join(dirname(file), 'settings.v1.json'), 'utf8')).address).toBe(ADDR.toLowerCase())
     expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('address')
   })

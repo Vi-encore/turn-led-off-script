@@ -1,5 +1,6 @@
 import { vi } from 'vitest'
 import type { Language, LanguageInfo, LanguageSetting, LedApi, ServiceStatus } from '@shared/api'
+import { resolveAccent, type AppearanceInfo, type AppearancePatch } from '@shared/appearance'
 import type { LedState, StripState } from '@shared/protocol'
 import { applyStripsOp, type StripSetting, type StripsOp, type StripsSettings } from '@shared/strips'
 
@@ -36,14 +37,28 @@ export function languageInfo(setting: LanguageSetting, system: Language = 'uk'):
   return { setting, resolved: setting === 'auto' ? system : setting, system }
 }
 
+/** Default look: system theme, the violet accent, Windows accent blue. */
+export function appearanceInfo(overrides: Partial<AppearanceInfo> = {}): AppearanceInfo {
+  const info: AppearanceInfo = { theme: 'system', accent: '#6c5ce7', resolvedAccent: '#6c5ce7', systemAccent: '#0078d4', ...overrides }
+  return { ...info, resolvedAccent: overrides.resolvedAccent ?? resolveAccent(info.accent, info.systemAccent) }
+}
+
 export function installFakeLed(
-  initial: { status?: ServiceStatus; state?: LedState | null; strips?: StripsSettings; language?: LanguageSetting } = {},
+  initial: {
+    status?: ServiceStatus
+    state?: LedState | null
+    strips?: StripsSettings
+    language?: LanguageSetting
+    appearance?: AppearanceInfo
+  } = {},
 ) {
   let strips = initial.strips ?? sampleStrips()
   const stripsListeners = new Set<(s: StripsSettings) => void>()
   const stateListeners = new Set<(s: LedState) => void>()
   const statusListeners = new Set<(s: ServiceStatus) => void>()
   const languageListeners = new Set<(i: LanguageInfo) => void>()
+  const appearanceListeners = new Set<(i: AppearanceInfo) => void>()
+  let appearance = initial.appearance ?? appearanceInfo()
   let autostart = false
   const led = {
     getState: vi.fn(async () => (initial.state === undefined ? sampleState() : initial.state)),
@@ -63,6 +78,12 @@ export function installFakeLed(
     getLanguage: vi.fn(async () => languageInfo(initial.language ?? 'auto')),
     setLanguage: vi.fn(async (setting: LanguageSetting) => languageInfo(setting)),
     onLanguage: (l: (i: LanguageInfo) => void) => (languageListeners.add(l), () => languageListeners.delete(l)),
+    getAppearance: vi.fn(async () => appearance),
+    setAppearance: vi.fn(async (patch: AppearancePatch) => {
+      appearance = appearanceInfo({ ...appearance, ...patch, resolvedAccent: undefined })
+      return appearance
+    }),
+    onAppearance: (l: (i: AppearanceInfo) => void) => (appearanceListeners.add(l), () => appearanceListeners.delete(l)),
     getAutostart: vi.fn(async () => autostart),
     setAutostart: vi.fn(async (enabled: boolean) => (autostart = enabled)),
     showMainWindow: vi.fn(async () => {}),
@@ -76,6 +97,7 @@ export function installFakeLed(
     emitState: (s: LedState) => stateListeners.forEach((l) => l(s)),
     emitStatus: (s: ServiceStatus) => statusListeners.forEach((l) => l(s)),
     emitLanguage: (i: LanguageInfo) => languageListeners.forEach((l) => l(i)),
+    emitAppearance: (i: AppearanceInfo) => appearanceListeners.forEach((l) => l(i)),
     /** Windows' startup list changed outside the app. */
     setSystemAutostart: (enabled: boolean) => (autostart = enabled),
   }

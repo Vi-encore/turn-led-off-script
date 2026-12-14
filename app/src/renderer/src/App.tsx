@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AppearanceCard } from './components/AppearanceCard'
 import { AutostartToggle } from './components/AutostartToggle'
 import { BrightnessControl } from './components/BrightnessControl'
 import { ColorControl } from './components/ColorControl'
@@ -60,6 +61,7 @@ function MainWindow() {
       <StripsSection strips={strips} state={state} serviceReady={serviceReady} onError={onError} />
       <AutostartToggle onError={onError} />
       <LanguageSelect onError={onError} />
+      <AppearanceCard onError={onError} />
       <Toasts toasts={toasts} />
     </main>
   )

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { Channels, type LedApi, type LedError, type ServiceStatus } from '@shared/api'
 import type { IpcResult } from '@shared/ipcResult'
 import type { LanguageInfo } from '@shared/api'
+import type { AppearanceInfo } from '@shared/appearance'
 import type { LedState } from '@shared/protocol'
 import type { StripsSettings } from '@shared/strips'
 
@@ -45,6 +46,9 @@ const led: LedApi = {
   getLanguage: () => invoke(Channels.getLanguage),
   setLanguage: (setting) => invoke(Channels.setLanguage, setting),
   onLanguage: (listener) => subscribe<LanguageInfo>(Channels.language, listener),
+  getAppearance: () => invoke(Channels.getAppearance),
+  setAppearance: (patch) => invoke(Channels.setAppearance, patch),
+  onAppearance: (listener) => subscribe<AppearanceInfo>(Channels.appearance, listener),
   getAutostart: () => invoke(Channels.getAutostart),
   setAutostart: (enabled) => invoke(Channels.setAutostart, enabled),
   showMainWindow: () => invoke(Channels.showMainWindow),
