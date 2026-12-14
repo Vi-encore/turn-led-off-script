@@ -146,6 +146,20 @@ In development the app runs `.venv\Scripts\python.exe -m service` from the repo 
 - Without an installed app, in a development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code.
 - After a reboot, finding the strip can take up to a minute while Bluetooth reconnects your other devices.
 
+## ✅ Continuous integration
+
+Every pull request to `main` (and every push to `main`) runs the **CI** workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) on GitHub's Windows runners:
+
+| Check | What it runs |
+| --- | --- |
+| `CI / service` | `pip install -r requirements.txt -r requirements-dev.txt`, then `python -m pytest` |
+| `CI / app` | `npm ci`, `npm run typecheck` and `npm test` in `app/`. The real-service test runs with the runner's Python (`LED_SERVICE_PYTHON`) and a fake strip, so no Bluetooth is needed |
+
+- **Results:** in the PR's checks box. A green check means both passed. For a red one, click *Details*: the failed step (`pytest`, `typecheck` or `test`) is marked, and its log names the failing test.
+- **Rerun:** on the run's page, *Re-run failed jobs*. A new push to the PR cancels the older run by itself.
+- **Merge only when both checks are green.**
+- There is no automated AI review: GitHub Models, which it was planned on, was retired. Review big changes locally with `/code-review`. How an automated one could be added is in [docs/app/walkthrough.md](docs/app/walkthrough.md#ai-review-not-automated).
+
 ## 🔧 Diagnostics
 
 Run these with the app closed: the strip accepts only one connection at a time.
@@ -160,6 +174,6 @@ Run them as `.venv\Scripts\python scripts\<name>.py`.
 
 ## 🔮 Next
 
-- GitHub Actions: tests on every pull request, a free AI review comment (GitHub Models), and releases built and published automatically from a version tag.
+- GitHub Actions: releases built and published automatically from a version tag.
 - Screen-color sync for video and games.
 - After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

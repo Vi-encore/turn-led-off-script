@@ -21,6 +21,7 @@ See [README.md](README.md) for setup and usage. The project context and the plan
 | `scripts/` | Hardware diagnostics |
 | `openspec/` | Specs (`specs/`), active changes (`changes/`), archive |
 | `docs/service`, `docs/app` | Walkthroughs that explain why each API or pattern was chosen |
+| `.github/workflows` | CI (`ci.yml`): pytest, app typecheck and tests on every PR and push to `main` |
 
 ## Commands
 
@@ -55,4 +56,5 @@ Specs: `openspec validate --specs --strict`.
   - do not stop the author's running app or service, nor change the real startup task;
   - stop only processes you started;
   - Bluetooth cannot be turned off on this PC.
+- **CI:** every PR runs `CI / service` (pytest) and `CI / app` (`npm ci`, typecheck, `npm test` with the real service through `LED_SERVICE_PYTHON`) on Windows runners. Both must be green before merging. There is no automated AI review (GitHub Models was retired); use `/code-review` locally for big changes.
 - **Releases:** GitHub Releases with tags `vX.Y.Z` on `main`. The asset is `LED-Strip-Setup-X.Y.Z.exe`, built from a clean `main`.
