@@ -319,7 +319,7 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 
 **Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing and auto-update are later work.
 
-**Releases.** Installers are published as [GitHub Releases](https://github.com/Vi-encore/turn-led-off-script/releases). A release has a `vX.Y.Z` tag on a commit of `main` (the version in `app/package.json`), and one asset: the installer built with `npm run dist` from that clean commit, renamed from `LED Strip Setup X.Y.Z.exe` to `LED-Strip-Setup-X.Y.Z.exe` (no spaces, so the download URL stays clean). Before publishing, the installer is checked for anything private: the real strip address, `.env`, local settings. The README links to `releases/latest`, so it never needs a version bump. An update is the new installer run over the old one.
+**Releases.** Installers are published as [GitHub Releases](https://github.com/Vi-encore/turn-led-off-script/releases). A release has a `vX.Y.Z` tag on a commit of `main` (the version in `app/package.json`), and one asset: the installer, renamed from `LED Strip Setup X.Y.Z.exe` to `LED-Strip-Setup-X.Y.Z.exe` (no spaces, so the download URL stays clean). Since 0.2.0 a workflow builds, checks and drafts it from the tag (section 12); v0.1.0 was made by hand. The README links to `releases/latest`, so it never needs a version bump. An update is the new installer run over the old one.
 
 ---
 
@@ -327,7 +327,7 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 
 File: [.github/workflows/ci.yml](../../.github/workflows/ci.yml). The plan is in `openspec/changes/archive/2026-12-14-add-pr-ci/`; the behavior is in `openspec/specs/continuous-integration/`.
 
-Every pull request to `main`, every new push to it, and every push to `main` start the workflow **CI**. It has two jobs, and each shows up on the PR as its own check: **`CI / service`** and **`CI / app`**. They run in parallel on GitHub's hosted runners. The repository is public, so the minutes are free.
+Every pull request to `main`, every new push to it, and every push to `main` start the workflow **CI**. The release workflow (section 12) runs the same file on the tagged commit: `ci.yml` also has the `workflow_call` trigger, so the checks are defined once. CI has two jobs, and each shows up on the PR as its own check: **`CI / service`** and **`CI / app`**. They run in parallel on GitHub's hosted runners. The repository is public, so the minutes are free.
 
 | Job | Steps |
 | --- | --- |
@@ -347,7 +347,7 @@ The service needs nothing else from the PC: without Night Light's registry data 
 
 **How long it takes.** On the first green run (PR #5) with warm caches, each job took under a minute: `service` about 40 s (pytest itself 5 s), `app` about 50 s (the real-service test under 1 s).
 
-**Concurrency.** Runs are grouped by PR number. A new push to a PR cancels the run that is still checking the older commit. A push to `main` is grouped by its own commit, so a check on `main` is never cancelled halfway.
+**Concurrency.** Runs are grouped by PR number. A new push to a PR cancels the run that is still checking the older commit. A push to `main` is grouped by its own commit, so a check on `main` is never cancelled halfway. The group name starts with `github.workflow`, which in a called workflow is the caller's name (`Release`), so a release's checks never queue behind the CI run of the same commit on `main`.
 
 **Permissions.** `permissions: contents: read`, and no secrets. The token GitHub gives the workflow can only read the code. That is also what GitHub gives pull requests from forks, so they are checked the same way. Each job has a 15-minute timeout, so a hung service test cannot run for hours.
 
@@ -370,3 +370,67 @@ Whichever is chosen, the workflow would:
 - post one comment and update it on later pushes (found by a hidden marker in its text), instead of adding a new comment each time.
 
 **Secrets and forks.** GitHub does not give secrets to `pull_request` runs from forks, so such a review would only work for the author's own branches. Do not switch it to `pull_request_target` to get around that: that event runs with the secrets, and checking out the fork's code in it is the classic way to leak them.
+
+---
+
+## 12. Release workflow
+
+File: [.github/workflows/release.yml](../../.github/workflows/release.yml), with [packaging/check_release.py](../../packaging/check_release.py). The plan is in `openspec/changes/add-release-workflow/`; the behavior is in `openspec/specs/releases/`.
+
+### Making a release
+
+1. Bump the version by PR: in `app/`, `npm version X.Y.Z --no-git-tag-version` (changes `package.json` and `package-lock.json`), commit, PR, merge.
+2. Tag the merged `main` and push the tag:
+   ```bash
+   git fetch origin
+   git tag vX.Y.Z origin/main
+   git push origin vX.Y.Z
+   ```
+   Pushing a tag that starts a workflow needs the `gh` token's `workflow` scope.
+3. The workflow **Release** runs (Actions tab). When it is green, a **draft** release `vX.Y.Z` is on the Releases page, with the installer and notes generated from the merged PRs. Download the installer from the draft, try it, edit the notes if needed, and press *Publish release*. Only then is it public and `latest`.
+
+**Dry run.** Actions → Release → *Run workflow* (or `gh workflow run release.yml --ref <branch>`) does everything except publishing: no tag, no release. The run page keeps `LED-Strip-Setup-X.Y.Z.exe` as an artifact for 7 days, so a build can be installed and tried before tagging. Use it after changing anything in packaging.
+
+**A wrong tag.** If the run fails at `verify` (the version was not bumped, or the tag is not on `main`), no release is created. Delete the tag and tag again after fixing:
+```bash
+git push --delete origin vX.Y.Z
+git tag -d vX.Y.Z
+```
+
+### Jobs
+
+| Job | Runner | Token | What |
+| --- | --- | --- | --- |
+| `verify` | Ubuntu | read | On a tag push: the tag must be `v` + `app/package.json`'s `version`, and its commit must be on `origin/main` (`git merge-base --is-ancestor`). On a dry run: prints the version and warns if its tag already exists |
+| `ci` | Windows | read | `ci.yml` called with `uses:`: the same `service` and `app` checks as on PRs |
+| `build` | Windows | read + `REAL_STRIP_MAC` | Python 3.13 with `requirements.txt` and `requirements-dev.txt` (PyInstaller), Node 24, `npm ci`, `npm run dist -- --publish never`, privacy check, rename, upload as artifact |
+| `publish` | Ubuntu | **write** | Only for a tag push. Downloads the artifact, fails if a release for the tag exists, `gh release create --draft --verify-tag --generate-notes` |
+
+**Why `build` and `publish` are split.** The job that holds the strip address secret and runs all the build tools (npm packages, PyInstaller, electron-builder) can only read the repository. The job that can write runs none of them: no checkout, only `gh` and the checked installer. A compromised build dependency could at worst produce a bad draft, which the author reviews before publishing.
+
+**Why the tests run again.** The tag could point at a commit whose CI run failed or never ran. Calling `ci.yml` checks exactly the commit being built, and keeps one definition of the checks. Waiting for the existing CI run through the checks API was the alternative: more code, and a dry run on a branch would have nothing to wait for.
+
+**`--publish never`.** electron-builder publishes to GitHub by itself when it sees a tag build in CI and a token. The build job has no token for it, but the flag makes it certain: publishing happens only in `publish`. `npm run dist -- …` passes the flag to the last command of the script, `electron-builder`.
+
+**The Electron binary.** npm 11 does not run dependencies' install scripts without approval, so after `npm ci` `node_modules/electron` has no Electron binary. electron-builder does not need it: it reads the version from `node_modules/electron/package.json` and downloads its own Electron zip (checked with a local build). So the workflow has no extra step for it.
+
+**Draft, not published.** A tag push is public at once, but the release is not: the author checks the draft first. Drafts do not own their tag, so `gh release create` would add a second draft for the same tag; `publish` fails first if any release (draft or not) already has the tag.
+
+### Privacy check
+
+`packaging/check_release.py` scans every file of the two folders the installer is built from, `app/dist/win-unpacked` (the app, with `app.asar`, which is an uncompressed archive) and `dist/led-service`. The installer itself is LZMA-compressed, so scanning it would find nothing. It fails when:
+
+- the real strip address is in any file, in upper or lower case, with `:`, `-` or no separators, as UTF-8 or UTF-16LE text (how Windows programs store strings). Files are read in 1 MiB chunks that overlap, so an address split across two chunks is found too;
+- a file named `.env` or `settings.json` is in the build;
+- the secret `REAL_STRIP_MAC` is missing or is not a MAC address.
+
+The address comes only from the environment, never from the command line, and the script prints only file paths and counts. GitHub also masks secret values in logs, as a second guard. The secret is added once in the repository's *Settings → Secrets and variables → Actions*. The same check on a local build:
+
+```powershell
+$env:REAL_STRIP_MAC = '<address>'
+.venv\Scripts\python packaging\check_release.py app\dist\win-unpacked dist\led-service
+```
+
+Its tests (`tests/test_check_release.py`) use only `12:34:56:78:9A:BC`.
+
+**How long it takes.** A local `npm run dist` with warm caches takes about 30 s; on a fresh runner add the downloads of Electron and NSIS and the CI checks, a few minutes in all.
