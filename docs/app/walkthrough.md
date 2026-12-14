@@ -325,7 +325,7 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 
 ## 11. Continuous integration
 
-File: [.github/workflows/ci.yml](../../.github/workflows/ci.yml). The plan is in `openspec/changes/add-pr-ci/`.
+File: [.github/workflows/ci.yml](../../.github/workflows/ci.yml). The plan is in `openspec/changes/archive/2026-12-14-add-pr-ci/`; the behavior is in `openspec/specs/continuous-integration/`.
 
 Every pull request to `main`, every new push to it, and every push to `main` start the workflow **CI**. It has two jobs, and each shows up on the PR as its own check: **`CI / service`** and **`CI / app`**. They run in parallel on GitHub's hosted runners. The repository is public, so the minutes are free.
 
