@@ -3,7 +3,7 @@
 ## 1. CI workflow
 
 - [x] 1.1 Look up the current major tags of `actions/checkout`, `actions/setup-python` and `actions/setup-node` (`gh api repos/<owner>/<repo>/releases/latest`) and note them for the workflow
-- [x] 1.2 Write `.github/workflows/ci.yml` with the triggers, `concurrency`, `permissions: contents: read` and the `service` job (windows-latest, Python 3.13, pip cache, `pip install -r requirements-dev.txt`, `python -m pytest`, timeout 15 min); verify it parses (`python -c "import yaml…"` or `actionlint` if available)
+- [x] 1.2 Write `.github/workflows/ci.yml` with the triggers, `concurrency`, `permissions: contents: read` and the `service` job (windows-latest, Python 3.13, pip cache, `pip install -r requirements.txt -r requirements-dev.txt` (the dev file does not include the runtime one), `python -m pytest`, timeout 15 min); verify it parses (`python -c "import yaml…"` or `actionlint` if available)
 - [x] 1.3 Add the `app` job (windows-latest, Node 24 with npm cache on `app/package-lock.json`, Python 3.13 with `requirements.txt`, a guard step that the interpreter exists, `npm ci`, `npm run typecheck`, `npm test` with `LED_SERVICE_PYTHON` set to the setup-python interpreter); verify it parses
 - [x] 1.4 Check locally that the app tests pass with `LED_SERVICE_PYTHON` pointing at a scratch venv that has only `requirements.txt` (not the repo `.venv`), and that the real-service test is reported as run, not skipped
 

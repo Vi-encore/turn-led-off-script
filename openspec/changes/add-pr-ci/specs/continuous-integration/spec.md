@@ -18,7 +18,7 @@ The repository SHALL run its automated checks for every pull request that target
 - **THEN** the same checks run for that commit
 
 ### Requirement: Service check
-The service check SHALL install the service's development requirements and run the whole service test suite on Windows. It SHALL fail when any test fails or cannot be collected.
+The service check SHALL install the service's runtime and development requirements and run the whole service test suite on Windows. It SHALL fail when any test fails or cannot be collected.
 
 #### Scenario: Failing service test
 - **WHEN** a pull request breaks a test in `tests/`

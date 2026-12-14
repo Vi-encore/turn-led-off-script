@@ -152,7 +152,7 @@ Every pull request to `main` (and every push to `main`) runs the **CI** workflow
 
 | Check | What it runs |
 | --- | --- |
-| `CI / service` | `pip install -r requirements-dev.txt`, then `python -m pytest` |
+| `CI / service` | `pip install -r requirements.txt -r requirements-dev.txt`, then `python -m pytest` |
 | `CI / app` | `npm ci`, `npm run typecheck` and `npm test` in `app/`. The real-service test runs with the runner's Python (`LED_SERVICE_PYTHON`) and a fake strip, so no Bluetooth is needed |
 
 - **Results:** in the PR's checks box. A green check means both passed. For a red one, click *Details*: the failed step (`pytest`, `typecheck` or `test`) is marked, and its log names the failing test.

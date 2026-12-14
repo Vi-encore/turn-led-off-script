@@ -7,7 +7,7 @@ Nothing checks a pull request before it is merged into `main`. The service tests
 ## What Changes
 
 - Add a CI workflow (`.github/workflows/ci.yml`) that runs on every pull request to `main` and on every push to `main`:
-  - **service** job: installs `requirements-dev.txt` and runs `python -m pytest`.
+  - **service** job: installs `requirements.txt` and `requirements-dev.txt` and runs `python -m pytest`.
   - **app** job: runs `npm ci`, `npm run typecheck` and `npm test` in `app/`. It also installs the service's runtime requirements, so the integration test that starts the real service (with a released fake strip, no Bluetooth) runs instead of being skipped.
 - Both jobs run on Windows runners and cache pip and npm downloads. A newer push to the same PR cancels the older run.
 - README: a development section that says what runs on a PR and how to read the results. `CLAUDE.md`: a short note about CI.

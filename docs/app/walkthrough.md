@@ -331,7 +331,7 @@ Every pull request to `main`, every new push to it, and every push to `main` sta
 
 | Job | Steps |
 | --- | --- |
-| `service` | Python 3.13 → `pip install -r requirements-dev.txt` → `python -m pytest` |
+| `service` | Python 3.13 → `pip install -r requirements.txt -r requirements-dev.txt` → `python -m pytest` |
 | `app` | Node 24 and Python 3.13 → `pip install -r requirements.txt` → check that Python can import `service` → `npm ci` → `npm run typecheck` → `npm test` |
 
 **Why both jobs run on Windows.** The service is Windows-only: `night_light.py` imports `winreg` at the top, `pywin32` installs only on Windows, and bleak uses WinRT there, so pytest cannot even collect the tests on Linux. The app job could run on Linux, but it starts the real service (below), and its path tests use `C:\…` paths. One OS that matches the product is simpler than saving a minute per run.
