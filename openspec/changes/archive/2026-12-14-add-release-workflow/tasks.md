@@ -7,7 +7,7 @@
 
 ## 2. Reusable CI
 
-- [ ] 2.1 Add `workflow_call` to `ci.yml` and change its concurrency group to `${{ github.workflow }}-…`. Verify the YAML parses and the PR's own `CI / service` and `CI / app` checks still run and pass
+- [x] 2.1 Add `workflow_call` to `ci.yml` and change its concurrency group to `${{ github.workflow }}-…`. Verify the YAML parses and the PR's own `CI / service` and `CI / app` checks still run and pass
 
 ## 3. Release workflow
 
@@ -23,9 +23,10 @@
 ## 5. Verification
 
 - [x] 5.1 `openspec validate add-release-workflow --strict` and `openspec validate --specs --strict` pass
-- [ ] 5.2 Before any push: `git log -p origin/main..HEAD` contains no real strip address (compare against `.env` locally)
-- [ ] 5.3 PR opened when the author asks; `CI / service` and `CI / app` green
-- [ ] 5.4 After merge and after the author adds the `REAL_STRIP_MAC` secret: manual run of "Release" on `main` succeeds, no release or tag is created, and the artifact `LED-Strip-Setup-0.1.0.exe` is downloadable
+- [x] 5.2 Before any push: `git log -p origin/main..HEAD` contains no real strip address (compare against `.env` locally)
+- [x] 5.3 PR opened when the author asks; `CI / service` and `CI / app` green
+- [x] 5.4 After merge and after the author adds the `REAL_STRIP_MAC` secret: manual run of "Release" on `main` succeeds, no release or tag is created, and the artifact `LED-Strip-Setup-0.1.0.exe` is downloadable
+  - Done 2026-12-14: run 49367954129 on main (e2f59f3), about 3 min (build about 2 min); privacy check passed on 182 files; `publish` skipped; artifact `LED-Strip-Setup-0.1.0` (122 MB); no new release or tag.
 
 ## Workflow follow-up
 

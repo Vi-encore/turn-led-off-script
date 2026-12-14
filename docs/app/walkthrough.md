@@ -375,7 +375,7 @@ Whichever is chosen, the workflow would:
 
 ## 12. Release workflow
 
-File: [.github/workflows/release.yml](../../.github/workflows/release.yml), with [packaging/check_release.py](../../packaging/check_release.py). The plan is in `openspec/changes/add-release-workflow/`; the behavior is in `openspec/specs/releases/`.
+File: [.github/workflows/release.yml](../../.github/workflows/release.yml), with [packaging/check_release.py](../../packaging/check_release.py). The plan is in `openspec/changes/archive/2026-12-14-add-release-workflow/`; the behavior is in `openspec/specs/releases/`.
 
 ### Making a release
 
