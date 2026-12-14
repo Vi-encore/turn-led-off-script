@@ -8,15 +8,19 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # The release workflow runs these same checks on the tagged commit.
+  workflow_call:
 
 # Read-only token, no secrets: safe for pull requests from forks too.
 permissions:
   contents: read
 
 # A new push to a PR cancels its older run; every commit on main gets its own
-# group (its SHA), so runs on main are never cancelled.
+# group (its SHA), so runs on main are never cancelled. When the release
+# workflow calls this one, github.workflow is "Release", so the release's
+# checks never wait behind (or cancel) the CI run of the same commit.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -16,12 +16,12 @@ See [README.md](README.md) for setup and usage. The project context and the plan
 | `app/src/main` | Electron main process: service supervisor, IPC, tray, autostart, settings. Tests sit next to the code (`*.test.ts`) |
 | `app/src/renderer` | React UI (uk + en) |
 | `app/src/shared` | Protocol and strip types shared by main and renderer |
-| `packaging/` | PyInstaller entry and build script for `led-service.exe` |
+| `packaging/` | PyInstaller entry and build script for `led-service.exe`; `check_release.py`, the privacy check before a release |
 | `app/resources/` | Installer icon and NSIS include |
 | `scripts/` | Hardware diagnostics |
 | `openspec/` | Specs (`specs/`), active changes (`changes/`), archive |
 | `docs/service`, `docs/app` | Walkthroughs that explain why each API or pattern was chosen |
-| `.github/workflows` | CI (`ci.yml`): pytest, app typecheck and tests on every PR and push to `main` |
+| `.github/workflows` | CI (`ci.yml`): pytest, app typecheck and tests on every PR and push to `main`. Release (`release.yml`): builds and drafts a release for a `vX.Y.Z` tag |
 
 ## Commands
 
@@ -57,4 +57,4 @@ Specs: `openspec validate --specs --strict`.
   - stop only processes you started;
   - Bluetooth cannot be turned off on this PC.
 - **CI:** every PR runs `CI / service` (pytest) and `CI / app` (`npm ci`, typecheck, `npm test` with the real service through `LED_SERVICE_PYTHON`) on Windows runners. The "Protect main" ruleset requires both (`service`, `app`) to pass on a branch that is up to date with `main`, so GitHub blocks the merge until they are green. There is no automated AI review (GitHub Models was retired); use `/code-review` locally for big changes.
-- **Releases:** GitHub Releases with tags `vX.Y.Z` on `main`. The asset is `LED-Strip-Setup-X.Y.Z.exe`, built from a clean `main`.
+- **Releases:** GitHub Releases with tags `vX.Y.Z` on `main`, built by `release.yml`: bump `version` in `app/package.json` by PR → merge → push tag `vX.Y.Z` on `main` → the workflow creates a draft with `LED-Strip-Setup-X.Y.Z.exe` → the author publishes it. Pushing a tag publishes it publicly: tag only when the author says so. The privacy check needs the repo secret `REAL_STRIP_MAC`. A manual run is a dry run.

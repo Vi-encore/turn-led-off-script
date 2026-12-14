@@ -160,6 +160,17 @@ Every pull request to `main` (and every push to `main`) runs the **CI** workflow
 - **Both checks are required:** the "Protect main" ruleset blocks merging until they pass, and the branch must be up to date with `main` (use *Update branch* on the PR if it is behind).
 - There is no automated AI review: GitHub Models, which it was planned on, was retired. Review big changes locally with `/code-review`. How an automated one could be added is in [docs/app/walkthrough.md](docs/app/walkthrough.md#ai-review-not-automated).
 
+## 🚀 Releases
+
+Releases are built by the **Release** workflow ([.github/workflows/release.yml](.github/workflows/release.yml)) on GitHub's Windows runners:
+
+1. Bump `version` in `app/package.json` by PR (`npm version X.Y.Z --no-git-tag-version` in `app/`), and merge it.
+2. Tag the merged `main` and push the tag: `git tag vX.Y.Z origin/main`, then `git push origin vX.Y.Z`.
+3. The workflow checks that the tag is on `main` and matches the version, runs the CI checks, builds the installer, checks it for the real strip address (repository secret `REAL_STRIP_MAC`) and private files, and creates a **draft** release with `LED-Strip-Setup-X.Y.Z.exe` and generated notes.
+4. Review the draft on the Releases page and publish it.
+
+Running the workflow by hand (Actions → Release → *Run workflow*) is a dry run: it builds and checks, keeps the installer as a run artifact for 7 days, and publishes nothing. Details: [docs/app/walkthrough.md](docs/app/walkthrough.md#12-release-workflow).
+
 ## 🔧 Diagnostics
 
 Run these with the app closed: the strip accepts only one connection at a time.
@@ -174,6 +185,5 @@ Run them as `.venv\Scripts\python scripts\<name>.py`.
 
 ## 🔮 Next
 
-- GitHub Actions: releases built and published automatically from a version tag.
 - Screen-color sync for video and games.
 - After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

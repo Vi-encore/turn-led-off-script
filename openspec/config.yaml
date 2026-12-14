@@ -32,10 +32,13 @@ context: |
     review: GitHub Models was retired on 2026-07-30, and the author decided
     (2026-12-14) to go without one; big changes get a local /code-review.
     docs/app/walkthrough.md lists ways to add one later.
-  - Next: releases built and published by a workflow when a vX.Y.Z tag is
-    pushed on main (windows-latest, npm run dist, check for the real MAC
-    via a repo secret, asset LED-Strip-Setup-X.Y.Z.exe). Until then
-    releases are made by hand.
+  - Releases (done): .github/workflows/release.yml, on a vX.Y.Z tag on
+    main: checks tag = v + app/package.json version and that the commit is
+    on main, reuses ci.yml (workflow_call), npm run dist on windows-latest,
+    privacy check (packaging/check_release.py, repo secret REAL_STRIP_MAC),
+    draft release with LED-Strip-Setup-X.Y.Z.exe that the author publishes.
+    A manual run is a dry run. Flow: version bump PR -> merge -> push tag.
+  - Next: release 0.2.0 through the workflow, then screen-color sync.
   - Later phases: screen-color sync for video/games (Electron
     desktopCapturer); installers are published as GitHub Releases (v0.1.0 first). After all planned features: rewrite the
     desktop app from Electron to Tauri (Rust + WebView2) for a much smaller
