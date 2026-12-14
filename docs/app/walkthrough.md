@@ -317,4 +317,6 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 
 **The icon** is the tray bulb from `drawIcon`, lit warm with a dark outline, at 16–256 px, written as PNG images into one `.ico` (`encodeIco`). `npm run icon` regenerates `resources/icon.ico`, which is committed; a test fails if it no longer matches the drawing. The development window sets it explicitly; the installed app's windows take it from the exe.
 
-**Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing, auto-update and GitHub Releases are later work.
+**Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing and auto-update are later work.
+
+**Releases.** Installers are published as [GitHub Releases](https://github.com/Vi-encore/turn-led-off-script/releases). A release has a `vX.Y.Z` tag on a commit of `main` (the version in `app/package.json`), and one asset: the installer built with `npm run dist` from that clean commit, renamed from `LED Strip Setup X.Y.Z.exe` to `LED-Strip-Setup-X.Y.Z.exe` (no spaces, so the download URL stays clean). Before publishing, the installer is checked for anything private: the real strip address, `.env`, local settings. The README links to `releases/latest`, so it never needs a version bump. An update is the new installer run over the old one.
