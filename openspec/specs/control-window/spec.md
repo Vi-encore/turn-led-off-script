@@ -68,11 +68,19 @@ When a command fails, the window SHALL show a short, human-readable message, whi
 - **THEN** the window shows that the strip is not connected and the toggle shows the real power state
 
 ### Requirement: Window isolation
-The window content SHALL have no direct access to Node.js, the file system or the service process. It MUST reach the service only through the app's defined set of operations.
+The window content SHALL have no direct access to Node.js, the file system or the service process. It MUST reach the service only through the app's defined set of operations. Every app window SHALL stay on the app's own page: it MUST NOT navigate to any other address or open new windows. The main process SHALL answer the app's operations only when they come from the app's own page in one of the app's windows, and MUST refuse them from any other origin.
 
 #### Scenario: Inspecting the window
 - **WHEN** code runs in the window's developer tools
 - **THEN** `require` and `process` are not available, and only the app's LED API is exposed
+
+#### Scenario: Navigation away from the app
+- **WHEN** something in a window tries to load another address (a link, a script setting `location`, a dropped file)
+- **THEN** the window stays on the app's page and nothing else is loaded
+
+#### Scenario: Operation from another origin
+- **WHEN** an app operation arrives from a page that is not the app's own page
+- **THEN** the main process refuses it with an error and does nothing
 
 ### Requirement: Interface language
 The window SHALL show its text in Ukrainian or English. The language setting SHALL be one of "system default", Ukrainian or English, and SHALL default to "system default". With "system default", the app SHALL use the first language in the Windows display-language list that it supports, and English if the list has none. The user SHALL be able to change the setting in the window; the change MUST take effect without restarting the app and MUST be remembered between launches.
