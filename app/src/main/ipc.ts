@@ -1,4 +1,12 @@
-import { Channels, LANGUAGE_SETTINGS, type LanguageInfo, type LanguageSetting, type ServiceStatus } from '@shared/api'
+import {
+  Channels,
+  DEFAULT_SCAN_SECONDS,
+  LANGUAGE_SETTINGS,
+  MAX_SCAN_SECONDS,
+  type LanguageInfo,
+  type LanguageSetting,
+  type ServiceStatus,
+} from '@shared/api'
 import {
   isThemeSetting,
   parseAccentSetting,
@@ -27,10 +35,17 @@ export interface IpcMainLike {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void
 }
 
-export const DEFAULT_SCAN_SECONDS = 5
-export const MAX_SCAN_SECONDS = 30
+/** Up to 15 s to reach a strip that is not connected yet, plus the blinking. */
+export const IDENTIFY_TIMEOUT_MS = 30_000
+/** A scan's own length plus this much for the service to start and answer. */
+export const SCAN_TIMEOUT_MARGIN_MS = 10_000
 
 class InvalidArgs extends Error {}
+
+const FORBIDDEN: IpcResult<never> = {
+  ok: false,
+  error: { code: 'forbidden', message: "only the app's own page may call this" },
+}
 
 function isInt(v: unknown, min: number, max: number): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
@@ -116,6 +131,11 @@ export function parseAppearancePatch(value: unknown): AppearancePatch {
 }
 
 export interface IpcDeps {
+  /**
+   * Whether a call comes from the app's own page (the Electron event's
+   * sender frame). Calls from anywhere else are refused without running.
+   */
+  trustedSender(event: unknown): boolean
   supervisor: Supervisor
   settings: SettingsStore
   /** The Windows display-language list, read on every call. */
@@ -135,6 +155,7 @@ export interface IpcDeps {
 
 export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
   const {
+    trustedSender,
     supervisor,
     settings,
     systemLanguages = () => [],
@@ -146,7 +167,9 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
     onAppearanceChanged,
   } = deps
   const on = <A extends unknown[], T>(channel: string, fn: (...args: A) => T | Promise<T>) =>
-    ipc.handle(channel, (_event, ...args) => wrap(() => fn(...(args as A))))
+    ipc.handle(channel, (event, ...args) =>
+      trustedSender(event) ? wrap(() => fn(...(args as A))) : Promise.resolve(FORBIDDEN),
+    )
 
   on(Channels.getState, (): LedState | null => supervisor.state)
   on(Channels.getServiceStatus, (): ServiceStatus => supervisor.status)
@@ -171,14 +194,13 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
 
   on(Channels.identify, (address: unknown) => {
     check(typeof address === 'string' && MAC_RE.test(address), 'address must be a MAC address')
-    // Up to 15 s to reach a strip that is not connected yet, plus the blinking.
-    return supervisor.request('identify', { address: (address as string).toUpperCase() }, 30_000)
+    return supervisor.request('identify', { address: (address as string).toUpperCase() }, IDENTIFY_TIMEOUT_MS)
   })
 
   on(Channels.scan, (seconds: unknown = DEFAULT_SCAN_SECONDS): Promise<ScanResult[]> => {
     check(typeof seconds === 'number' && seconds > 0 && seconds <= MAX_SCAN_SECONDS, `seconds must be 0-${MAX_SCAN_SECONDS}`)
     const s = seconds as number
-    return supervisor.request('scan', { seconds: s }, s * 1000 + 10_000)
+    return supervisor.request('scan', { seconds: s }, s * 1000 + SCAN_TIMEOUT_MARGIN_MS)
   })
 
   on(Channels.getStrips, (): StripsSettings => ({ strips: settings.current.strips, groups: settings.current.groups }))

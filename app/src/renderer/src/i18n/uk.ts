@@ -25,6 +25,7 @@ export const uk: Messages = {
     bluetooth_unavailable: 'Bluetooth вимкнений або недоступний',
     timeout: 'Сервіс не відповів вчасно',
     service_unavailable: 'Сервіс зараз не працює',
+    forbidden: 'Цьому вікну не дозволено керувати стрічками',
   },
   unknownError: 'Щось пішло не так',
   power: 'Живлення',

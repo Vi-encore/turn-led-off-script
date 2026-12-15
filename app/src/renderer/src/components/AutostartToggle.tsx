@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
+import { useBusyAction } from '../lib/useBusyAction'
+import { SwitchCard } from './SwitchCard'
 
 interface Props {
   onError(error: unknown): void
@@ -13,7 +15,7 @@ interface Props {
 export function AutostartToggle({ onError }: Props) {
   const { t } = useI18n()
   const [enabled, setEnabled] = useState<boolean | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { busy, run } = useBusyAction(onError)
 
   useEffect(() => {
     const read = () => void window.led.getAutostart().then(setEnabled, onError)
@@ -22,34 +24,14 @@ export function AutostartToggle({ onError }: Props) {
     return () => window.removeEventListener('focus', read)
   }, [onError])
 
-  const toggle = async () => {
-    setBusy(true)
-    try {
-      setEnabled(await window.led.setAutostart(!enabled))
-    } catch (e) {
-      onError(e)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
-    <section className="card row">
-      <div>
-        <span className="label">{t.autostart.title}</span>
-        <div className="hint">{t.autostart.hint}</div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={enabled === true}
-        aria-label={t.autostart.title}
-        className={`switch ${enabled ? 'switch-on' : ''}`}
-        disabled={enabled === null || busy}
-        onClick={toggle}
-      >
-        <span className="switch-knob" />
-      </button>
-    </section>
+    <SwitchCard
+      title={t.autostart.title}
+      hint={t.autostart.hint}
+      checked={enabled === true}
+      busy={busy}
+      disabled={enabled === null}
+      onToggle={() => void run(async () => setEnabled(await window.led.setAutostart(!enabled)))}
+    />
   )
 }

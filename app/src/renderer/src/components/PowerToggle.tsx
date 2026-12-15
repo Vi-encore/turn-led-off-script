@@ -1,6 +1,8 @@
-import { useState } from 'react'
 import type { Target } from '@shared/protocol'
 import { useI18n } from '../i18n/I18nProvider'
+import { useBusyAction } from '../lib/useBusyAction'
+import { Switch } from './Switch'
+import { SwitchCard } from './SwitchCard'
 
 interface SwitchProps {
   /** What the switch acts on; null disables it. */
@@ -13,49 +15,29 @@ interface SwitchProps {
 }
 
 /**
- * Not optimistic on purpose: the switch shows the strip's real state from
- * the service. While a request is in flight it is only marked busy, so after
- * a failure it simply stays where the strip really is.
+ * The power switch and what it does. Not optimistic on purpose: the switch
+ * shows the strip's real state from the service. While a request is in
+ * flight it is only marked busy, so after a failure it simply stays where
+ * the strip really is.
  */
-export function PowerSwitch({ target, power, disabled, label, onError }: SwitchProps) {
-  const [busy, setBusy] = useState(false)
+function usePowerSwitch({ target, power, disabled, onError }: Omit<SwitchProps, 'label'>) {
+  const { busy, run } = useBusyAction(onError)
   const on = power === true
-  const partial = power === 'partial'
-
-  const toggle = async () => {
-    if (!target) return
-    setBusy(true)
-    try {
-      await window.led.setPower(target, !on)
-    } catch (e) {
-      onError(e)
-    } finally {
-      setBusy(false)
-    }
+  return {
+    checked: power === 'partial' ? ('mixed' as const) : on,
+    busy,
+    disabled: !target || disabled,
+    onToggle: () => void run(() => window.led.setPower(target!, !on)),
   }
-
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={partial ? 'mixed' : on}
-      aria-label={label}
-      aria-busy={busy}
-      className={`switch ${on ? 'switch-on' : ''} ${partial ? 'switch-partial' : ''}`}
-      disabled={!target || disabled || busy}
-      onClick={toggle}
-    >
-      <span className="switch-knob" />
-    </button>
-  )
 }
 
+/** The bare switch, for a list row. */
+export function PowerSwitch({ label, ...props }: SwitchProps) {
+  return <Switch {...usePowerSwitch(props)} label={label} />
+}
+
+/** The power switch on its own card. */
 export function PowerToggle(props: Omit<SwitchProps, 'label'>) {
   const { t } = useI18n()
-  return (
-    <section className="card row">
-      <span className="label">{t.power}</span>
-      <PowerSwitch {...props} label={t.power} />
-    </section>
-  )
+  return <SwitchCard {...usePowerSwitch(props)} title={t.power} />
 }

@@ -1,5 +1,5 @@
 import type { Connection, LedState, Rgb, StripState, Target } from '@shared/protocol'
-import { computeTabs, stripName, tabFlags, type StripsSettings, type Tab } from '@shared/strips'
+import { computeTabs, findGroup, stripName, tabFlags, type StripsSettings, type Tab } from '@shared/strips'
 import type { Messages } from '../i18n/messages'
 
 /** What the controls show for one tab: a strip on its own, or a joined group. */
@@ -32,7 +32,7 @@ export function tabTarget(tab: Tab): Target {
 
 export function tabName(strips: StripsSettings, tab: Tab, t: Messages): string {
   if (tab.kind === 'strip') return stripName(strips, tab.address, t.stripN)
-  return strips.groups.find((g) => g.id === tab.id)?.name || t.unnamedGroup
+  return findGroup(strips.groups, tab.id)?.name || t.unnamedGroup
 }
 
 /** A strip the service has not reported yet (just added): unknown values. */
@@ -40,7 +40,10 @@ function unknownStrip(address: string): StripState {
   return { address, connection: 'connecting', power: null, color: null, brightness: null, group: null }
 }
 
-export function tabView(state: LedState | null, strips: StripsSettings, tab: Tab, t: Messages): TabView {
+/** The service's strips by address, built once for all tabs. */
+type StripsByAddress = ReadonlyMap<string, StripState>
+
+function tabView(state: LedState | null, byAddress: StripsByAddress, strips: StripsSettings, tab: Tab, t: Messages): TabView {
   const base = {
     tab,
     key: tabKey(tab),
@@ -51,7 +54,7 @@ export function tabView(state: LedState | null, strips: StripsSettings, tab: Tab
     mixedBrightness: false,
   }
   if (tab.kind === 'strip') {
-    const s = state?.strips.find((x) => x.address === tab.address)
+    const s = byAddress.get(tab.address)
     return {
       ...base,
       connection: s?.connection ?? null,
@@ -63,9 +66,10 @@ export function tabView(state: LedState | null, strips: StripsSettings, tab: Tab
       members: [],
     }
   }
-  const addresses = strips.strips.filter((s) => s.group === tab.id).map((s) => s.address)
-  const members = addresses.map((a) => state?.strips.find((x) => x.address === a) ?? unknownStrip(a))
-  const g = state?.groups.find((x) => x.id === tab.id)
+  // One pass over the settings: the group's strips, in list order.
+  const members: StripState[] = []
+  for (const s of strips.strips) if (s.group === tab.id) members.push(byAddress.get(s.address) ?? unknownStrip(s.address))
+  const g = state ? findGroup(state.groups, tab.id) : undefined
   const connected = members.filter((m) => m.connection === 'connected').length
   return {
     ...base,
@@ -82,7 +86,9 @@ export function tabView(state: LedState | null, strips: StripsSettings, tab: Tab
 }
 
 export function tabViews(state: LedState | null, strips: StripsSettings | null, t: Messages): TabView[] {
-  return strips ? computeTabs(strips).map((tab) => tabView(state, strips, tab, t)) : []
+  if (!strips) return []
+  const byAddress: StripsByAddress = new Map(state?.strips.map((s) => [s.address, s]))
+  return computeTabs(strips).map((tab) => tabView(state, byAddress, strips, tab, t))
 }
 
 /** One strip and no joined group: the window shows the controls without tabs, as before. */

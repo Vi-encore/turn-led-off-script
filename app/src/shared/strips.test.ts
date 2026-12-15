@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   applyStripsOp,
   computeTabs,
+  findGroup,
+  findStrip,
+  flagsOp,
   parseStripsOp,
   stripName,
   StripsOpError,
@@ -159,6 +162,25 @@ describe('names, flags and service config', () => {
         { address: BED, group: null, night_light: false, off_with_pc: true, connected: true },
       ],
       groups: [{ id: 'g1', joined: true, night_light: false, off_with_pc: true }],
+    })
+  })
+})
+
+describe('lookups and flagsOp', () => {
+  it('finds a strip by address in any case, and a group by id', () => {
+    expect(findStrip(desk.strips, TABLE.toLowerCase())?.name).toBe('Table')
+    expect(findStrip(desk.strips, '12:34:56:78:9A:BC')).toBeUndefined()
+    expect(findGroup(desk.groups, 'g1')?.name).toBe('Desk')
+    expect(findGroup(desk.groups, null)).toBeUndefined()
+    expect(findGroup(desk.groups, 'nope')).toBeUndefined()
+  })
+
+  it('makes the checkbox operation for a group tab or a strip tab', () => {
+    expect(flagsOp({ kind: 'group', id: 'g1' }, { nightLight: true })).toEqual({ op: 'setGroupFlags', id: 'g1', nightLight: true })
+    expect(flagsOp({ kind: 'strip', address: BED }, { offWithPc: false })).toEqual({
+      op: 'setStripFlags',
+      address: BED,
+      offWithPc: false,
     })
   })
 })

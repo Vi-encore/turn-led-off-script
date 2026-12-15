@@ -5,7 +5,8 @@ import type { ScanResult } from '@shared/protocol'
 import { I18nProvider } from '../i18n/I18nProvider'
 import { installFakeLed } from '../testing/fakeLed'
 import { deskSettings, TABLE } from '../testing/twoStrips'
-import { AddStripDialog, signalBars } from './AddStripDialog'
+import { signalBars } from '../lib/devices'
+import { AddStripDialog } from './AddStripDialog'
 
 afterEach(cleanup)
 

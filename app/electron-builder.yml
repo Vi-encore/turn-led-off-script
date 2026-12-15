@@ -28,6 +28,25 @@ electronLanguages:
   - uk
   - en-US
 
+# Electron fuses: switches compiled into the exe, flipped after packing.
+# See docs/app/walkthrough.md, "Hardened executable".
+electronFuses:
+  # ELECTRON_RUN_AS_NODE=1 would turn "LED Strip.exe" into a plain Node.js.
+  # The service is its own exe, so nothing here needs it.
+  runAsNode: false
+  # NODE_OPTIONS / NODE_EXTRA_CA_CERTS could inject code or certificates.
+  enableNodeOptionsEnvironmentVariable: false
+  # No --inspect debugger port for anyone who can start the exe.
+  enableNodeCliInspectArguments: false
+  # Code only from app.asar, and only if its hash matches the one stored in
+  # the exe at build time (Windows supports this since Electron 30).
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+  # The app keeps no cookies; encrypting the (empty) store costs nothing.
+  enableCookieEncryption: true
+  # grantFileProtocolExtraPrivileges stays on: the built page is loaded over
+  # file:// and needs it for its ES modules (see design of harden-and-tidy-app).
+
 # Smaller installer, slower build.
 compression: maximum
 
