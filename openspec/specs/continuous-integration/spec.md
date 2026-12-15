@@ -81,3 +81,10 @@ If the step that lists a pull request's changed files fails, the service and app
 #### Scenario: Listing error
 - **WHEN** the changed-files step fails on a pull request
 - **THEN** the service and app checks still run
+
+### Requirement: Pinned actions and packages
+The checks SHALL use GitHub Actions referenced by full commit SHA and the repository's pinned Python package versions, the same ones a release uses.
+
+#### Scenario: Action tag moved
+- **WHEN** an action's version tag is moved to another commit upstream
+- **THEN** the checks keep running the commit named in the workflow
