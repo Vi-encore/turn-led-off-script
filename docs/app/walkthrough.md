@@ -130,6 +130,10 @@ File: [src/main/index.ts](../../app/src/main/index.ts), `createWindow`.
 | `nodeIntegration: false` | No `require`, no `process` in the page. |
 | `sandbox: true` | The page runs in Chromium's OS-level sandbox. The preload can then only use a few Electron modules, which is all it needs. |
 | CSP in [index.html](../../app/src/renderer/index.html) | The page may only load our own scripts. Injected inline scripts are refused. |
+| `setWindowOpenHandler` → `deny` | No new windows: `window.open` and `target="_blank"` links do nothing. |
+| `will-navigate` / `will-redirect` lock (`loadView`) | The window itself never leaves the app's page. |
+
+**Why the navigation lock.** The preload gives `window.led` to *whatever page the window shows*. Blocking new windows is not enough: a link without `target`, a script setting `location`, or a file dropped on the window would load another page in the same window, and that page would get the LED API. `loadView` cancels every navigation whose URL is not the app's own page and logs it. "The app's page" is decided by [`isAppUrl`](../../app/src/main/appUrl.ts): in development, the Vite server's origin; in the built app, exactly `out/renderer/index.html` as a `file://` URL. The query (`?view=popup`) is ignored, and so is the letter case of the Windows path.
 
 ### IPC handlers in the main process
 
@@ -138,6 +142,7 @@ File: [src/main/ipc.ts](../../app/src/main/ipc.ts).
 `ipcMain.handle(channel, fn)` registers a function the page can call and await, through the preload.
 
 - **One channel per operation** (`led:set-power`, `led:set-color`, ...), not one generic "send any command" channel. The page can never send `shutdown`, `set_device` with junk, or anything we did not plan for.
+- **Only our page may call.** Every handler first asks `trustedSender(event)`. The call must come from a main frame (not an iframe) whose URL passes `isAppUrl`. Anything else gets `{ok: false, error: {code: 'forbidden'}}` and the handler does not run. This is the second lock behind the navigation lock: if a foreign page ever got into a window, it still could not control the strips. The check is a function passed to `registerIpc`, so the tests pass their own and one test checks the refusal.
 - **Every handler validates its arguments.** The main process is the trust boundary, so it checks even though the service checks too.
 - **Handlers never throw.** They return `{ok: true, value}` or `{ok: false, error: {code, message}}`. Electron turns a thrown error into a plain string and drops our `code`, which the UI needs in order to pick a message.
 - **Targets.** `setPower`, `setColor` and `setBrightness` take a target first: `{strip}`, `{group}` or (power only) `{all: true}`. `parseTarget` accepts exactly one of them.
@@ -163,14 +168,22 @@ Entry: [src/renderer/src/App.tsx](../../app/src/renderer/src/App.tsx).
 - **[`tabView`](../../app/src/renderer/src/lib/tabView.ts)** turns the service state into what the controls show for one tab, a strip on its own or a joined group: a group counts as connected while any member is, and a color or brightness that differs between members shows nothing. Until the tabs arrive, the window shows the first tab (`firstTabView`), which with one strip is that strip.
 - **[`describeStatus`](../../app/src/renderer/src/lib/status.ts)** turns the service status plus the shown strip's connection into one header line, and decides whether the controls are enabled. It is a pure function, so every combination is unit-tested.
 - **[`PowerToggle`](../../app/src/renderer/src/components/PowerToggle.tsx)** is deliberately *not optimistic*. It always shows the strip's real state from the service, and only marks itself busy while a request is in flight. When a command fails, nothing has to be rolled back, because it never pretended.
+- **Shared building blocks.** Pieces that repeat live in one place:
+  - [`Switch`](../../app/src/renderer/src/components/Switch.tsx): every on/off switch in the app (power, Night Light, autostart, a strip's or group's connection). It is a `button` with `role="switch"`, so screen readers say "on" or "off"; `checked="mixed"` is a partly-on group;
+  - [`SwitchCard`](../../app/src/renderer/src/components/SwitchCard.tsx): a card with a title, an optional hint and a `Switch`;
+  - [`useBusyAction`](../../app/src/renderer/src/lib/useBusyAction.ts): the state of a button that waits for the main process. It is disabled while running, shows a failure as a toast, and is enabled again afterwards. The optional key tells which of several buttons is running (which strip's "Blink");
+  - [`TabControls`](../../app/src/renderer/src/components/TabControls.tsx): power, color, brightness and Night Light for one tab. The main window and the tray panel both use it; `order` puts brightness first in the panel;
+  - [`findStrip`, `findGroup`, `flagsOp`](../../app/src/shared/strips.ts): lookups and the checkbox operation, shared with the main process (the tray's Night Light item uses `flagsOp` too).
+- **One component per file.** A file exports one component, plus at most a small private helper only it uses. Pure functions (sorting devices, signal bars) live in `lib/`, where tests import them without React.
+- **Work done once per update.** `tabViews` puts the service state into a `Map` by address once, then builds every tab from it, instead of searching the list for each strip of each tab. `useControls` keeps the result with `useMemo` until the state, the strips or the language change. `StripsSection` does the same for connections and group members.
 - **Color and brightness while dragging** ([`useLiveControl`](../../app/src/renderer/src/lib/useLiveControl.ts) + [`throttle`](../../app/src/renderer/src/lib/throttle.ts)):
   - Input events fire ~60 times a second. The throttle sends at most one every 60 ms, always including the final value, so the strip follows the drag and ends exactly where it stopped.
   - The service coalesces too (latest value wins, at most one write per 50 ms), so a few extra requests do no harm.
   - During the drag, and 500 ms after it, the control shows its *own* value and ignores incoming state. Responses for older values are still arriving, and applying them would make the handle jump backwards.
 - **Tabs** ([`TabBar`](../../app/src/renderer/src/components/TabBar.tsx)): with one strip the window looks as before, without tabs. Otherwise there is one tab per joined group and per separate strip (`showTabs`). The controls are keyed by the tab, so a slider drag in progress can never send to the next tab. A tab that disappears (strip removed, group split) falls back to the first one. A group's power switch shows `aria-checked="mixed"` for partial, and a group color that differs between strips says "mixed" instead of a swatch.
 - **[`GroupMembers`](../../app/src/renderer/src/components/GroupMembers.tsx)** lists a group's strips; each row opens its own color and brightness, sent with target `{strip}`, so only that strip changes.
-- **[`StripsSection`](../../app/src/renderer/src/components/StripsSection.tsx)** ("My strips") shows every strip and group with their switches and checkboxes. Each action is one `changeStrips` operation; rename and remove/delete are inline ([`InlineEdit`, `Confirm`](../../app/src/renderer/src/components/InlineEdit.tsx)), with a confirm step for removing.
-- **[`AddStripDialog`](../../app/src/renderer/src/components/AddStripDialog.tsx)** scans for 5 s, hides strips already added, sorts likely strips first and then by signal, and shows 0–4 signal bars (from about −90 to −60 dBm). "Blink" makes a device blink before it is added, which tells two strips with the same name apart.
+- **[`StripsSection`](../../app/src/renderer/src/components/StripsSection.tsx)** ("My strips") shows every strip ([`StripRow`](../../app/src/renderer/src/components/StripRow.tsx)) and group ([`GroupRow`](../../app/src/renderer/src/components/GroupRow.tsx)) with their switches and checkboxes ([`FlagBoxes`](../../app/src/renderer/src/components/FlagBoxes.tsx)). Each action is one `changeStrips` operation. Rename and remove/delete are inline ([`InlineEdit`](../../app/src/renderer/src/components/InlineEdit.tsx), [`Confirm`](../../app/src/renderer/src/components/Confirm.tsx)), with a confirm step for removing. At most one inline form is open in the whole section.
+- **[`AddStripDialog`](../../app/src/renderer/src/components/AddStripDialog.tsx)** scans for `DEFAULT_SCAN_SECONDS` (5 s, in `shared/api.ts`), hides strips already added, sorts likely strips first and then by signal, and shows 0–4 signal bars (from about −90 to −60 dBm). "Blink" makes a device blink before it is added, which tells two strips with the same name apart.
 - **Errors** are shown as short messages ([`useToasts`](../../app/src/renderer/src/lib/useToasts.ts)) that disappear after 4 s. [`errorMessage`](../../app/src/renderer/src/lib/status.ts) maps protocol codes to text in the current language.
 - **Styling** ([styles.css](../../app/src/renderer/src/styles.css)) uses plain CSS with variables. Light or dark comes from `prefers-color-scheme`, and the accent from two variables; see the next part.
 
@@ -317,6 +330,22 @@ Files: [electron-builder.yml](../../app/electron-builder.yml), [packaging/build_
 
 **The icon** is the tray bulb from `drawIcon`, lit warm with a dark outline, at 16–256 px, written as PNG images into one `.ico` (`encodeIco`). `npm run icon` regenerates `resources/icon.ico`, which is committed; a test fails if it no longer matches the drawing. The development window sets it explicitly; the installed app's windows take it from the exe.
 
+**Hardened executable (Electron fuses).** Fuses are switches compiled into the Electron exe. electron-builder flips them after packing (`electronFuses` in electron-builder.yml). They only affect the built app, not `npm run dev`.
+
+| Fuse | Set to | Why |
+| --- | --- | --- |
+| `runAsNode` | off | With it on, `ELECTRON_RUN_AS_NODE=1 "LED Strip.exe" script.js` runs any script as plain Node.js, under the app's name. The service is its own exe, and the app uses no `process.fork`, so nothing needs it. |
+| `enableNodeOptionsEnvironmentVariable` | off | `NODE_OPTIONS` could preload code (`--require`) into the main process. |
+| `enableNodeCliInspectArguments` | off | `--inspect` would open a debugger port into the main process. |
+| `onlyLoadAppFromAsar` | on | Code comes only from `app.asar`, never from a loose `app/` folder placed next to it. |
+| `enableEmbeddedAsarIntegrityValidation` | on | electron-builder stores the hash of `app.asar` in the exe. A changed archive stops the app from starting (Windows support since Electron 30). |
+| `enableCookieEncryption` | on | The app keeps no cookies, so it costs nothing. |
+| `grantFileProtocolExtraPrivileges` | default (on) | The built page is loaded over `file://` and its ES modules need these privileges. Turning it off means serving the page from a custom protocol first. |
+
+The installation folder is the user's own, so someone already running as the user could replace files anyway. The fuses close the easy paths: they stop the app's trusted-looking exe (in Start, in the task list) from being used as a ready-made Node.js runtime or debugger.
+
+**Build-only dependency fix.** `package.json` has `"overrides": {"tar": "^8.1.8"}`. electron-builder still asks for `tar` 7, which has known denial-of-service bugs when unpacking crafted archives. It only unpacks its own downloads, but the override removes the `npm audit` high finding at no cost. The remaining moderate findings (`glob`, `minimatch` inside electron-builder) are fixed only by going back to electron-builder 25, so they stay. None of these packages ships in the installer.
+
 **Not signed.** Windows SmartScreen warns on the first run of an unsigned download; the README says how to continue. Signing and auto-update are later work.
 
 **Releases.** Installers are published as [GitHub Releases](https://github.com/Vi-encore/turn-led-off-script/releases). A release has a `vX.Y.Z` tag on a commit of `main` (the version in `app/package.json`), and one asset: the installer, renamed from `LED Strip Setup X.Y.Z.exe` to `LED-Strip-Setup-X.Y.Z.exe` (no spaces, so the download URL stays clean). Since 0.2.0 a workflow builds, checks and drafts it from the tag (section 12); v0.1.0 was made by hand. The README links to `releases/latest`, so it never needs a version bump. An update is the new installer run over the old one.
@@ -342,6 +371,16 @@ Every pull request to `main`, every new push to it, and every push to `main` sta
 - runs vitest with `--reporter=verbose`, so the log lists the real-service test as passed (✓), not skipped (↓). The second real-service test, for the built `led-service.exe`, stays skipped: CI does not build the exe.
 
 The service needs nothing else from the PC: without Night Light's registry data it counts Night Light as off.
+
+### Pinned dependencies
+
+A build installs exactly what the repository names, so a tag built today and the same tag built next month are the same:
+
+- **Python:** `requirements.txt` (the service) and `requirements-dev.txt` (`-r requirements.txt` plus pytest and PyInstaller) list every package with `==`, including indirect ones such as the `winrt-*` packages that bleak needs. With `>=`, a new release of any of them could change the next installer without a single commit.
+- **npm:** `package-lock.json` already fixes every version; CI and releases install with `npm ci`, which follows the lockfile exactly.
+- **Actions:** each `uses:` names a full commit SHA with the version as a comment (`actions/checkout@3d3c42e… # v7.0.1`). A tag like `v7` can be moved to another commit by whoever controls the action; a SHA cannot.
+
+**Updating.** Python: install the new version in `.venv`, run the tests, copy the versions from `.venv\Scripts\python -m pip freeze` into the requirements files. Actions: `gh api repos/actions/checkout/git/ref/tags/v7.0.2` gives the commit (follow it once more with `git/tags/<sha>` if the type is `tag`). Each update is its own PR, so CI checks it.
 
 **Caches.** `setup-python` (`cache: pip`) and `setup-node` (`cache: npm`, keyed on `app/package-lock.json`) keep downloaded packages between runs, so a run mostly spends time on the tests. npm 11 does not run dependencies' install scripts unless they are approved, so `npm ci` does not download the Electron binary. The tests do not need it: none of them imports `electron`, and the type check uses only its type definitions.
 

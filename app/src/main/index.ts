@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, nativeTheme, systemPreferences } from 'electron'
 import { Channels, type Language } from '@shared/api'
 import { parseWindowsAccent, type AppearanceInfo } from '@shared/appearance'
+import { isAppUrl } from './appUrl'
 import { Autostart, startedHidden } from './autostart'
 import { appearanceInfo, changeStrips, registerIpc } from './ipc'
 import { resolveLanguage } from './language'
@@ -12,10 +14,11 @@ import { APP_USER_MODEL_ID, hasUserDataDir, pinnedUserData } from './identity'
 import { createFileLog } from './logger'
 import { resolveService, spawnService } from './serviceProcess'
 import { readEnvAddress, SettingsStore } from './settings'
-import { computeTabs, toServiceConfig, type StripsSettings } from '@shared/strips'
-import { Supervisor } from './supervisor'
+import { computeTabs, flagsOp, toServiceConfig, type StripsSettings } from '@shared/strips'
+import { SESSION_END_RESTART_DELAY_MS, Supervisor } from './supervisor'
 import { POPUP_SIZE, TrayController } from './tray'
 import { TRAY_TEXT } from './trayText'
+import { MAIN_WINDOW_SIZE, WINDOW_BACKGROUND } from './windowConfig'
 
 // Before anything reads userData (the single-instance lock, settings): one
 // folder for the development and the installed app. See identity.ts.
@@ -65,7 +68,7 @@ function onQuerySessionEnd(): void {
   log('Windows asks to end the session; pausing service restarts')
   supervisor?.pauseRestarts()
   if (resumeTimer) clearTimeout(resumeTimer)
-  resumeTimer = setTimeout(() => supervisor?.resumeRestarts(), 60_000)
+  resumeTimer = setTimeout(() => supervisor?.resumeRestarts(), SESSION_END_RESTART_DELAY_MS)
 }
 
 function onSessionEnd(): void {
@@ -83,6 +86,19 @@ function broadcast(channel: string, payload: unknown): void {
 }
 
 const preload = join(__dirname, '../preload/index.js')
+const rendererFile = join(__dirname, '../renderer/index.html')
+/** The page both windows load: the Vite dev server, or the built index.html. */
+const appUrl = process.env.ELECTRON_RENDERER_URL || pathToFileURL(rendererFile).href
+
+/**
+ * Only the app's own page, in a main frame (not an iframe), may call the
+ * LED API. The preload exposes it to whatever page a window shows, so this
+ * is the second lock behind the navigation lock in loadView.
+ */
+function trustedSender(event: unknown): boolean {
+  const frame = (event as Electron.IpcMainInvokeEvent).senderFrame
+  return !!frame && frame.parent === null && isAppUrl(frame.url, appUrl)
+}
 
 /** Same security settings for every window: see docs/app/walkthrough.md, section 5. */
 const webPreferences = {
@@ -100,13 +116,22 @@ const webPreferences = {
  * changes arrive with the `appearance` broadcast.
  */
 function loadView(win: BrowserWindow, view: 'main' | 'popup'): void {
-  // Links must never open inside the app.
+  // Links must never open inside the app: no new windows, and the window
+  // itself never leaves the app's page (a link, `location = ...`, a file
+  // dropped on the window). The preload would hand the LED API to any page.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const stayOnAppPage = (event: Electron.Event, url: string) => {
+    if (isAppUrl(url, appUrl)) return
+    event.preventDefault()
+    log(`blocked navigation to ${url}`)
+  }
+  win.webContents.on('will-navigate', stayOnAppPage)
+  win.webContents.on('will-redirect', stayOnAppPage)
   const query = { view, accent: currentAppearance().resolvedAccent }
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?${new URLSearchParams(query)}`)
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { query })
+    void win.loadFile(rendererFile, { query })
   }
 }
 
@@ -124,7 +149,7 @@ function currentAppearance(): AppearanceInfo {
 }
 
 /** Background behind the page before it paints, matching the theme in effect. */
-const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#17171a' : '#f4f4f6')
+const windowBackground = () => WINDOW_BACKGROUND[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
 
 /** What the windows were last told, to broadcast only real changes. */
 let lastAppearance = ''
@@ -154,10 +179,7 @@ function currentLanguage(): Language {
  */
 function createWindow(show: boolean): void {
   mainWindow = new BrowserWindow({
-    width: 480,
-    height: 680,
-    minWidth: 420,
-    minHeight: 520,
+    ...MAIN_WINDOW_SIZE,
     show: false,
     autoHideMenuBar: true,
     title: 'LED Strip',
@@ -266,6 +288,7 @@ function startService(): void {
     log,
   })
   registerIpc(ipcMain, {
+    trustedSender,
     supervisor,
     settings,
     // Read on every call, not cached: cheap, and always the current Windows list.
@@ -305,13 +328,7 @@ function onStripsChanged(strips: StripsSettings): void {
 function setOnlyTabNightLight(enabled: boolean): void {
   const tabs = computeTabs(settings.current)
   if (tabs.length !== 1) return
-  const tab = tabs[0]
-  changeStrips(
-    { settings, supervisor, onStripsChanged },
-    tab.kind === 'group'
-      ? { op: 'setGroupFlags', id: tab.id, nightLight: enabled }
-      : { op: 'setStripFlags', address: tab.address, nightLight: enabled },
-  )
+  changeStrips({ settings, supervisor, onStripsChanged }, flagsOp(tabs[0], { nightLight: enabled }))
 }
 
 function createTray(): void {

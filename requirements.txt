@@ -1,3 +1,20 @@
-bleak>=3.0
-python-dotenv>=1.0
-pywin32>=306
+# Service runtime, pinned to exact versions (indirect packages included), so
+# CI and every release build install the same thing as the author's .venv.
+# To update: install the new version in .venv, run the tests, then copy the
+# versions from `.venv\Scripts\python -m pip freeze` here.
+# See docs/app/walkthrough.md, "Pinned dependencies".
+bleak==3.0.2
+python-dotenv==1.2.4
+pywin32==312
+
+# Needed by bleak (WinRT bindings)
+typing_extensions==4.15.0
+winrt-runtime==3.2.1
+winrt-Windows.Devices.Bluetooth==3.2.1
+winrt-Windows.Devices.Bluetooth.Advertisement==3.2.1
+winrt-Windows.Devices.Bluetooth.GenericAttributeProfile==3.2.1
+winrt-Windows.Devices.Enumeration==3.2.1
+winrt-Windows.Devices.Radios==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Storage.Streams==3.2.1

@@ -4,7 +4,7 @@
    lib/accent.ts. The values below are the defaults. */
 :root {
   color-scheme: light dark;
-  --bg: #f4f4f6;
+  --bg: #f4f4f6; /* also WINDOW_BACKGROUND in main/windowConfig.ts */
   --card: #ffffff;
   --text: #1c1c1f;
   --muted: #6b6b75;
@@ -23,7 +23,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #17171a;
+    --bg: #17171a; /* also WINDOW_BACKGROUND in main/windowConfig.ts */
     --card: #222226;
     --text: #ececf1;
     --muted: #9a9aa5;

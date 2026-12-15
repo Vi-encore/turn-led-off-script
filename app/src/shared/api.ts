@@ -8,6 +8,13 @@ import type { StripsOp, StripsSettings } from './strips'
  */
 export type RestartReason = 'terminated_by_windows'
 
+/**
+ * How long a scan for strips listens, by default and at most. The service
+ * has the same limit (service/discovery.py, MAX_SECONDS).
+ */
+export const DEFAULT_SCAN_SECONDS = 5
+export const MAX_SCAN_SECONDS = 30
+
 /** Languages the window is translated into. */
 export const LANGUAGES = ['uk', 'en'] as const
 export type Language = (typeof LANGUAGES)[number]

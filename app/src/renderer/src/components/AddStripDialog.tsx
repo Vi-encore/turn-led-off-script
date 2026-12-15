@@ -1,7 +1,11 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
+import { DEFAULT_SCAN_SECONDS } from '@shared/api'
 import type { ScanResult } from '@shared/protocol'
 import { MAX_NAME_LENGTH, type StripsSettings } from '@shared/strips'
 import { useI18n } from '../i18n/I18nProvider'
+import { sortDevices } from '../lib/devices'
+import { useBusyAction } from '../lib/useBusyAction'
+import { SignalBars } from './SignalBars'
 
 interface Props {
   strips: StripsSettings
@@ -11,31 +15,6 @@ interface Props {
 
 type Step = { kind: 'scanning' } | { kind: 'list'; devices: ScanResult[] } | { kind: 'name'; devices: ScanResult[]; device: ScanResult }
 
-/** Likely strips first, then by signal strength (closer first). */
-export function sortDevices(devices: ScanResult[]): ScanResult[] {
-  return [...devices].sort(
-    (a, b) => Number(b.likely_strip) - Number(a.likely_strip) || (b.rssi ?? -999) - (a.rssi ?? -999),
-  )
-}
-
-/** 0-4 bars from RSSI: about -60 dBm and better is a strip in the same room. */
-export function signalBars(rssi: number | null): number {
-  if (rssi === null) return 0
-  return [-90, -80, -70, -60].filter((limit) => rssi >= limit).length
-}
-
-function SignalBars({ rssi }: { rssi: number | null }) {
-  const { t } = useI18n()
-  const bars = signalBars(rssi)
-  return (
-    <span className="signal" role="img" aria-label={t.add.signal(rssi)} title={t.add.signal(rssi)}>
-      {[1, 2, 3, 4].map((i) => (
-        <span key={i} className={`bar ${i <= bars ? 'bar-on' : ''}`} style={{ height: `${i * 25}%` }} />
-      ))}
-    </span>
-  )
-}
-
 /**
  * Scan, pick a device (blinking it tells two strips with the same name
  * apart), name it, optionally put it in a group, add.
@@ -43,7 +22,7 @@ function SignalBars({ rssi }: { rssi: number | null }) {
 export function AddStripDialog({ strips, onClose, onError }: Props) {
   const { t } = useI18n()
   const [step, setStep] = useState<Step>({ kind: 'scanning' })
-  const [blinking, setBlinking] = useState<string | null>(null)
+  const blink = useBusyAction<string>(onError)
   const [name, setName] = useState('')
   const [group, setGroup] = useState('')
   const [adding, setAdding] = useState(false)
@@ -51,7 +30,7 @@ export function AddStripDialog({ strips, onClose, onError }: Props) {
   const scan = async () => {
     setStep({ kind: 'scanning' })
     try {
-      const found = await window.led.scan(5)
+      const found = await window.led.scan(DEFAULT_SCAN_SECONDS)
       const added = new Set(strips.strips.map((s) => s.address))
       setStep({ kind: 'list', devices: sortDevices(found.filter((d) => !added.has(d.address.toUpperCase()))) })
     } catch (e) {
@@ -65,17 +44,6 @@ export function AddStripDialog({ strips, onClose, onError }: Props) {
     // Scan once when the dialog opens; "search again" scans on request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  const blink = async (address: string) => {
-    setBlinking(address)
-    try {
-      await window.led.identify(address)
-    } catch (e) {
-      onError(e)
-    } finally {
-      setBlinking(null)
-    }
-  }
 
   const add = async (device: ScanResult) => {
     setAdding(true)
@@ -123,11 +91,11 @@ export function AddStripDialog({ strips, onClose, onError }: Props) {
                     <button
                       type="button"
                       className="button small"
-                      disabled={blinking !== null}
+                      disabled={blink.busy}
                       aria-label={`${t.add.blink} ${d.name || d.address}`}
-                      onClick={() => void blink(d.address)}
+                      onClick={() => void blink.run(() => window.led.identify(d.address), d.address)}
                     >
-                      {blinking === d.address ? '…' : t.add.blink}
+                      {blink.busyKey === d.address ? '…' : t.add.blink}
                     </button>
                     <button
                       type="button"

@@ -36,7 +36,21 @@ export interface StripsSettings {
 export const MAC_RE = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/
 export const MAX_NAME_LENGTH = 40
 
-type Flags = { nightLight?: boolean; offWithPc?: boolean }
+export type Flags = { nightLight?: boolean; offWithPc?: boolean }
+
+/**
+ * A strip by address in any list of strips: the settings or the service's
+ * state. Addresses are compared without regard to case.
+ */
+export function findStrip<T extends { address: string }>(list: readonly T[], address: string): T | undefined {
+  const wanted = address.toUpperCase()
+  return list.find((x) => x.address.toUpperCase() === wanted)
+}
+
+/** A group by id in any list of groups: the settings or the service's state. */
+export function findGroup<T extends { id: string }>(list: readonly T[], id: string | null): T | undefined {
+  return id === null ? undefined : list.find((g) => g.id === id)
+}
 
 export type StripsOp =
   | { op: 'addStrip'; address: string; name: string; group: string | null }
@@ -67,9 +81,8 @@ function cleanName(name: string): string {
  * `newGroupId` makes ids for createGroup (random in the app, fixed in tests).
  */
 export function applyStripsOp(s: StripsSettings, op: StripsOp, newGroupId: () => string): StripsSettings {
-  const strip = (address: string): StripSetting =>
-    s.strips.find((x) => x.address === address.toUpperCase()) ?? fail(`unknown strip ${address}`)
-  const group = (id: string): GroupSetting => s.groups.find((g) => g.id === id) ?? fail(`unknown group ${id}`)
+  const strip = (address: string): StripSetting => findStrip(s.strips, address) ?? fail(`unknown strip ${address}`)
+  const group = (id: string): GroupSetting => findGroup(s.groups, id) ?? fail(`unknown group ${id}`)
   const withStrip = (address: string, patch: Partial<StripSetting>): StripsSettings => {
     const target = strip(address)
     return { ...s, strips: s.strips.map((x) => (x === target ? { ...x, ...patch } : x)) }
@@ -115,7 +128,7 @@ export function applyStripsOp(s: StripsSettings, op: StripsOp, newGroupId: () =>
       const target = strip(op.address)
       if (op.group !== null) group(op.group)
       if (target.group === op.group) return s
-      const from = target.group ? s.groups.find((g) => g.id === target.group) : undefined
+      const from = findGroup(s.groups, target.group)
       const moved = { ...(from ? leaving(target, from) : target), group: op.group }
       return { ...s, strips: s.strips.map((x) => (x === target ? moved : x)) }
     }
@@ -244,11 +257,19 @@ export function stripName(s: StripsSettings, address: string, fallback: (n: numb
 /** A tab's Night Light / "turn off with the PC": the group's, or the strip's own. */
 export function tabFlags(s: StripsSettings, tab: Tab): { nightLight: boolean; offWithPc: boolean } | null {
   if (tab.kind === 'group') {
-    const g = s.groups.find((x) => x.id === tab.id)
+    const g = findGroup(s.groups, tab.id)
     return g ? { nightLight: g.nightLight, offWithPc: g.offWithPc } : null
   }
-  const strip = s.strips.find((x) => x.address === tab.address)
+  const strip = findStrip(s.strips, tab.address)
   if (!strip) return null
-  const g = strip.group ? s.groups.find((x) => x.id === strip.group) : undefined
+  const g = findGroup(s.groups, strip.group)
   return g ? { nightLight: g.nightLight, offWithPc: g.offWithPc } : { nightLight: strip.nightLight, offWithPc: strip.offWithPc }
+}
+
+/**
+ * The operation that sets a tab's checkboxes: a group's, or a separate
+ * strip's. Used by the window's Night Light row and the tray menu.
+ */
+export function flagsOp(tab: Tab, flags: Flags): StripsOp {
+  return tab.kind === 'group' ? { op: 'setGroupFlags', id: tab.id, ...flags } : { op: 'setStripFlags', address: tab.address, ...flags }
 }

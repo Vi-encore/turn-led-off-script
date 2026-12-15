@@ -25,6 +25,7 @@ export const en: Messages = {
     bluetooth_unavailable: 'Bluetooth is off or unavailable',
     timeout: 'The service did not answer in time',
     service_unavailable: 'The service is not running right now',
+    forbidden: 'This window is not allowed to control the strips',
   },
   unknownError: 'Something went wrong',
   power: 'Power',

@@ -98,7 +98,8 @@ export type ServiceErrorCode =
   | 'internal_error'
 
 /** Errors produced by the app itself, not by the service. */
-export type ClientErrorCode = 'timeout' | 'service_unavailable' | 'invalid_args'
+/** `forbidden`: an IPC call that did not come from the app's own page. */
+export type ClientErrorCode = 'timeout' | 'service_unavailable' | 'invalid_args' | 'forbidden'
 
 export type ErrorCode = ServiceErrorCode | ClientErrorCode
 

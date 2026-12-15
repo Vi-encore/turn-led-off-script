@@ -25,6 +25,8 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const onStripsChanged = vi.fn()
   const onAppearanceChanged = vi.fn()
   registerIpc(ipc, {
+    // A fake event marks itself untrusted; every other call is the app's page.
+    trustedSender: (event) => (event as { untrusted?: boolean }).untrusted !== true,
     supervisor,
     settings,
     systemLanguages: () => ['uk', 'en-US'],
@@ -41,6 +43,13 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
 }
 
 describe('registerIpc', () => {
+  it('refuses calls from anywhere but the app page, without running them', async () => {
+    const { handlers, request } = setup()
+    const result = await handlers.get(Channels.setPower)!({ untrusted: true }, { all: true }, true)
+    expect(result).toEqual({ ok: false, error: { code: 'forbidden', message: expect.any(String) } })
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('registers exactly the operations, nothing generic', () => {
     const { handlers } = setup()
     expect([...handlers.keys()].sort()).toEqual(
