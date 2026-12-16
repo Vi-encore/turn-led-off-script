@@ -28,6 +28,10 @@ SYSTEM_POWER_OFF_TIMEOUT = 4.0
 # seen on the real PC); the usual 15 s would withdraw the request before the
 # strip is even reachable.
 SLOW_BLUETOOTH_TIMEOUT = 120.0
+# After waking, the first "power on" can be lost on a link that is still
+# settling (the controller never acknowledges writes, so nobody would know).
+# It is sent once more after this delay.
+WAKE_REPEAT_DELAY = 5.0
 
 
 class Service:
@@ -41,6 +45,7 @@ class Service:
         blink: Callable[[str], Awaitable[None]] = blink_unconfigured,
         implicit_config: tuple[list[StripConfig], list[GroupConfig]] | None = None,
         configure_grace: float = 2.0,
+        wake_repeat_delay: float = WAKE_REPEAT_DELAY,
     ):
         self.writer = writer
         self.strips = strips
@@ -51,6 +56,7 @@ class Service:
         # from a terminal): the strip from --address / .env.
         self.implicit_config = implicit_config or ([], [])
         self.configure_grace = configure_grace
+        self.wake_repeat_delay = wake_repeat_delay
         self.configured = False
         self.night_active: bool | None = None
 
@@ -249,11 +255,13 @@ class Service:
             for led in self.strips.with_flag("night_light"):
                 self._spawn(self._set_power_logged(led, active, "нічник"))
 
-    async def _set_power_logged(self, led: LedConnection, on: bool, reason: str, timeout: float | None = None) -> None:
+    async def _set_power_logged(self, led: LedConnection, on: bool, reason: str, timeout: float | None = None) -> bool:
         try:
             await led.set_power(on, timeout)
         except (NotConnectedError, NoDeviceError) as e:
             log.warning("Не вдалося %s стрічку %s (%s): %s", "увімкнути" if on else "вимкнути", led.address, reason, e)
+            return False
+        return True
 
     # --------------------------------------------------------- power events
 
@@ -268,10 +276,11 @@ class Service:
         )
 
     def on_resume(self) -> None:
-        # The old connections are almost certainly dead after sleep.
+        # The old connections, and attempts started before sleep, are not to
+        # be trusted after waking: start fresh ones.
         for led in self.strips:
             if not led.released:
-                led.reconnect_now()
+                led.wake()
         if self.night_light is None:
             return
         self.night_active = self.night_light.refresh()
@@ -282,7 +291,18 @@ class Service:
             turned_off = set(self.strips.with_flag("off_with_pc"))
             for led in self.strips.with_flag("night_light"):
                 if led in turned_off:
-                    self._spawn(self._set_power_logged(led, True, "пробудження", SLOW_BLUETOOTH_TIMEOUT))
+                    self._spawn(self._wake_power_on(led))
+
+    async def _wake_power_on(self, led: LedConnection) -> None:
+        if not await self._set_power_logged(led, True, "пробудження", SLOW_BLUETOOTH_TIMEOUT):
+            return
+        await asyncio.sleep(self.wake_repeat_delay)
+        # Not if the user (or Night Light) turned it off or released it
+        # meanwhile, including an "off" still waiting in the queue: the repeat
+        # would replace it there ("latest value per kind") and win.
+        if led.power is True and not led.released and not led.has_pending("power"):
+            log.info("Ще раз вмикаю стрічку %s після пробудження", led.address)
+            await self._set_power_logged(led, True, "пробудження, повтор")
 
     # ----------------------------------------------------------------- utils
 

@@ -35,6 +35,10 @@ log = logging.getLogger(__name__)
 PRIORITY = ("power", "color", "brightness")
 
 
+def describe_link(params: dict) -> str:
+    return "інтервал {interval_ms:.2f} мс, затримка {latency}, тайм-аут {timeout_ms:.0f} мс".format(**params)
+
+
 class NotConnectedError(Exception):
     pass
 
@@ -65,6 +69,7 @@ class LedConnection:
         startup_window: float = 120.0,
         connect_lock: asyncio.Semaphore | None = None,
         blink_interval: float = 0.4,
+        stable_after: float = 5.0,
     ):
         self.address = address
         self.store = store
@@ -86,6 +91,9 @@ class LedConnection:
         self._ever_connected = False
         self._connect_lock = connect_lock
         self._blink_interval = blink_interval
+        # A connection that drops sooner than this counts as a failed attempt
+        # for the backoff (see the connection loop).
+        self._stable_after = stable_after
         # Released by the user ("connected" switch off): no connection, no
         # reconnecting, commands fail at once. The strip keeps its state, so a
         # phone can connect to it meanwhile.
@@ -102,6 +110,7 @@ class LedConnection:
         self._retry_now = asyncio.Event()  # set to skip the current backoff delay
         self._wake_writer = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
+        self._attempt: asyncio.Task | None = None  # the connect() in progress, if any
         self._stopping = False
 
     # ------------------------------------------------------------------ state
@@ -143,6 +152,8 @@ class LedConnection:
         self._stopping = True
         for task in self._tasks:
             task.cancel()
+        if self._attempt is not None:
+            self._attempt.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         await self._drop_client()
         for pending in self._pending.values():
@@ -171,18 +182,28 @@ class LedConnection:
             return "no_device"
         return "released" if self.released else "disconnected"
 
+    def has_pending(self, kind: str) -> bool:
+        """True while a value of this kind ("power", "color", "brightness") waits to be written."""
+        return kind in self._pending
+
     def retry_now(self) -> None:
         """Skip the current backoff delay, but keep a working connection."""
         self._retry_now.set()
 
-    def reconnect_now(self) -> None:
-        """Drop the current connection (possibly stale after sleep) and retry at once.
+    def wake(self) -> None:
+        """The PC woke up: start a fresh connection at once.
 
-        A connection attempt that is already in progress is left alone:
-        aborting it would only restart the slow search for the strip.
+        Drops an established connection (almost certainly stale after sleep)
+        and also cancels an attempt in progress: that attempt started before
+        the PC went to sleep, and a link it completes after waking can look
+        connected while writes reach the strip late or never.
         """
-        if self._connected.is_set():
-            self._lost.set()
+        if self._attempt is not None and not self._attempt.done():
+            log.info("Скасовую поточне підключення до %s і починаю нове", self.address)
+            self._attempt.cancel()
+        # Also covers an attempt that has just finished but whose result the
+        # connection task has not picked up yet: it sees _lost and starts over.
+        self._lost.set()
         self._retry_now.set()
 
     # --------------------------------------------------------------- commands
@@ -343,14 +364,20 @@ class LedConnection:
                 timeout=self._connect_timeout,
             )
             attempt_started = time.monotonic()
+            # A task of its own, so wake() can cancel just this attempt
+            # without cancelling the connection task.
+            self._attempt = asyncio.ensure_future(self._connect(client))
             try:
-                if self._connect_lock is None:
-                    await client.connect()
-                else:
-                    async with self._connect_lock:
-                        await client.connect()
+                await self._attempt
             except asyncio.CancelledError:
-                raise
+                if asyncio.current_task().cancelling():
+                    raise  # stop(): the connection task itself is being cancelled
+                # wake() cancelled the attempt: throw the client away, retry now.
+                self._client = client
+                await self._drop_client()
+                self._retry_now.clear()
+                self._set_connection(self._idle_state())
+                continue
             except Exception as e:  # noqa: BLE001 - bleak raises many kinds of errors here
                 elapsed = time.monotonic() - attempt_started
                 starting = not self._ever_connected and time.monotonic() - loop_started < self._startup_window
@@ -376,17 +403,65 @@ class LedConnection:
                 continue
 
             self._client = client
-            delay = self._min_delay
             if not self._ever_connected:
                 log.info("Перше підключення: %.1f с від старту сервісу", time.monotonic() - loop_started)
             self._ever_connected = True
             log.info("Підключено за %.1f с", time.monotonic() - attempt_started)
+            self._tune_link(client)
             self._connected.set()
             self._set_connection("connected")
+            connected_at = time.monotonic()
 
             await self._lost.wait()
             await self._drop_client()
             self._set_connection(self._idle_state())
+
+            lasted = time.monotonic() - connected_at
+            if lasted >= self._stable_after:
+                delay = self._min_delay
+            elif not self._retry_now.is_set():
+                # Not requested (wake, release): the link dropped on its own
+                # almost at once, e.g. the first write failed on a link Windows
+                # reused. Reconnecting at once would loop many times a second,
+                # so this counts as a failed attempt for the backoff.
+                log.warning("З'єднання з %s протрималося лише %.1f с. Повтор через %.0f с", address, lasted, delay)
+                await self._sleep_or_retry(delay)
+                delay = min(delay * 2, self._max_delay)
+
+    def _tune_link(self, client) -> None:
+        """Ask for a fast link and log its parameters (see direct_client.py).
+
+        Only clients that know about link parameters have these methods; the
+        test fakes and any other client are simply skipped. Nothing here may
+        break a connection that is already working.
+        """
+        read = getattr(client, "link_parameters", None)
+        if read is None:
+            return
+        try:
+            fast = client.request_fast_link()
+            if fast is None:
+                log.warning("Швидкий режим з'єднання для %s недоступний", self.address)
+            elif not fast:
+                log.warning("Windows не дала швидкий режим з'єднання для %s", self.address)
+            params = read()
+            if params is None:
+                log.warning("Параметри з'єднання %s недоступні", self.address)
+                return
+            log.info("Параметри з'єднання %s: %s", self.address, describe_link(params))
+            address = self.address
+            client.watch_link(
+                lambda p: log.info("Windows змінила параметри з'єднання %s: %s", address, describe_link(p))
+            )
+        except Exception as e:  # noqa: BLE001 - diagnostics only
+            log.warning("Не вдалося налаштувати з'єднання %s: %s", self.address, e or type(e).__name__)
+
+    async def _connect(self, client) -> None:
+        if self._connect_lock is None:
+            await client.connect()
+        else:
+            async with self._connect_lock:
+                await client.connect()
 
     def _on_disconnected(self, client) -> None:
         # bleak calls this on the event loop when the strip goes away.
