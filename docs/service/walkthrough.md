@@ -137,9 +137,20 @@ loop:
 
 **Except right after start.** Reboot tests showed that right after sign-in the Bluetooth adapter is busy reconnecting the keyboard, mouse and headphones, and the first one or two attempts fail. The 2 s, 4 s, 8 s pauses between them only added time. So until the first successful connection, and for at most 2 minutes, the service retries after 1 s (`startup_retry_delay`, `startup_window`). After that the normal backoff applies, so a strip that is unplugged at startup is not scanned for non-stop. Every attempt now logs how long it took, and the first connection logs the time since the service started.
 
+**A connection that drops at once counts as a failure.** The delay used to go back to 2 s after every successful connection. When Windows hands back a link it still holds, "connecting" takes 0.0 s, and if the first write on it fails, the task reconnected at once, again and again, about every 80 ms (seen in a test run). Now the delay is reset only by a connection that lasted at least 5 s (`stable_after`). One that dropped sooner waits the current delay, which then doubles, like a failed attempt. A reconnect that was asked for (`wake()`, releasing the strip) sets `_retry_now` and skips that wait.
+
 **How a lost connection is detected.** Two ways, both setting the `_lost` event: bleak calls `disconnected_callback` when Windows reports the link is gone, and the writer sets it when a write fails. Using one event for both means one code path for cleanup and reconnect.
 
-**`retry_now()` vs `reconnect_now()`.** `retry_now` skips the current backoff wait but keeps a working connection (used at shutdown: "if you are waiting, try now"). `reconnect_now` also drops the current connection (used after sleep, when the old link is almost certainly dead even if Windows has not noticed yet). It only drops a connection that is *established*: if an attempt is already in progress when the PC wakes, aborting it would just restart the slow search for the strip.
+**`retry_now()` vs `wake()`.** `retry_now` skips the current backoff wait but keeps a working connection (used at shutdown: "if you are waiting, try now"). `wake()` is called after sleep and starts a fresh connection no matter what state the strip is in:
+
+- an *established* connection is dropped: the old link is almost certainly dead even if Windows has not noticed yet;
+- an *attempt in progress* is cancelled. When the PC goes to sleep, the connection drops and the task at once starts a new attempt, which hangs through the sleep and completes after waking ("Підключено за 4816.6 с" in the log of 2026-12-14). A link finished that way looked connected, yet the strip stayed dark after "power on" and answered clicks seconds late. An earlier version left such an attempt alone so as not to restart the search for the strip; after sleep that search has to start over anyway.
+
+To make the attempt cancellable on its own, `client.connect()` runs in a separate task (`self._attempt`). When that task is cancelled, the connection task has to tell two cases apart: `wake()` cancelled only the attempt (throw the client away, retry at once), or `stop()` cancelled the connection task itself (finish). `asyncio.current_task().cancelling()` answers that: it is non-zero only when someone asked to cancel the current task, not the one it was awaiting.
+
+`wake()` also sets `_lost`. That covers the moment when the attempt has just finished but the connection task has not run yet to pick up the result: the task sees `_lost`, throws the client away and starts over.
+
+**After connecting: the link.** Right after a successful connection the task calls `_tune_link()`, which asks Windows for a fast link and logs its parameters (see "The link" under `direct_client.py`). It only does so if the client has those methods, so the test fakes need not have them, and any error there becomes a warning: diagnostics must never break a working connection.
 
 ### 4.2 The writer task and "latest value per kind"
 
@@ -240,6 +251,27 @@ Windows remembers every BLE device it has seen, so it can connect by address alo
 
 The fallback is two separate steps: `BleakScanner.find_device_by_address` (it returns as soon as the strip's advertisement is heard), then a connection to the device it found. Handing bleak the address string would do both inside one timeout. Reboot logs showed both kinds of failure, a scan that hears nothing for 15 s and a scan that finds the strip quickly followed by a connection that hangs, and with two steps the log tells them apart ("Стрічку знайдено сканером за … с").
 
+#### The link: interval, request and log
+
+A BLE connection has *parameters* that the two sides agree on: the **connection interval** (how often they exchange packets, 7.5 ms to 4 s), the **latency** (how many of those exchanges the device may skip) and the **supervision timeout** (how long silence means "the link is gone"). A write without response is not sent at once: Windows keeps it until the next connection event. With a long interval, a burst of color changes from a slider queues up and reaches the strip seconds after you stopped dragging. That matches what the author saw after waking, while the service log showed every write "sent" within milliseconds.
+
+bleak does not expose any of this. Under it, bleak's WinRT backend holds a `BluetoothLEDevice` (`BleakClient._backend._requester`), and on Windows 11 that object has three methods `DirectFirstClient` uses:
+
+- `get_connection_parameters()` → `link_parameters()` converts the Bluetooth units to milliseconds (the interval counts 1.25 ms steps, the timeout 10 ms steps).
+- `request_preferred_connection_parameters(ThroughputOptimized)` → `request_fast_link()`. **The returned request object must be kept**: Windows keeps the preference only while it is alive, and closing it (or letting Python collect it) withdraws the request. So the client holds it for the whole connection and closes it in `disconnect()`. *Throughput-optimized* rather than *balanced*: the strip runs on mains power and the PC is a desktop, so a shorter interval costs nothing that matters.
+- `add_connection_parameters_changed(handler)` → `watch_link()`. The handler runs on a WinRT thread and only reads the parameters and logs them (the `logging` module is thread-safe), so it does not need to hop to the asyncio loop. The subscription is removed in `disconnect()`, before bleak disposes the device.
+
+These are private attributes of bleak, so every step is guarded: if a bleak update renames them, or the PC runs Windows 10 where the methods do not exist, the methods return "not available" (`None`) and the service logs a warning instead of failing. `request_fast_link()` keeps that apart from a refusal: `None` is logged as "Швидкий режим з'єднання … недоступний", `False` as "Windows не дала швидкий режим з'єднання …".
+
+**Reading the log.** After every connection:
+
+```text
+Параметри з'єднання 12:34:56:78:9A:BC: інтервал 7.50 мс, затримка 0, тайм-аут 2000 мс
+Windows змінила параметри з'єднання 12:34:56:78:9A:BC: інтервал 30.00 мс, затримка 0, тайм-аут 5000 мс
+```
+
+An interval of a few tens of ms is fine. Hundreds of ms right when the strip feels slow confirm the explanation above. "Windows не дала швидкий режим з'єднання" means Windows refused the request; "Швидкий режим … недоступний" means the service could not even ask (Windows 10, or bleak changed).
+
 There is one limit no code can fix: while headphones are actually *playing* audio, the adapter does not establish new BLE connections at all. An existing connection keeps working, which is one more reason the service keeps the connection open instead of reconnecting per command.
 
 ### Console shutdown signal
@@ -285,6 +317,8 @@ Task Scheduler's shutdown trigger fires on an event-log entry written during ste
 - On `WM_QUERYENDSESSION`: registers a delay reason ("Вимикаю LED-стрічку…") that Windows shows if the step takes noticeable time, asks the asyncio loop to turn the strip off, waits up to 4 s, removes the reason and returns `TRUE`. **It never cancels the shutdown.** Returning `FALSE` would show the "apps are preventing shutdown" screen and break restarts.
 - On `WM_POWERBROADCAST` with `PBT_APMSUSPEND` (going to sleep): same power-off with a 2 s limit. On `PBT_APMRESUMEAUTOMATIC` (waking): asks the Service to reconnect and re-check Night Light.
 
+**Waking, in `Service.on_resume`.** Every strip that is not released gets `wake()` (a fresh connection, see 4.1). If Night Light is active, the strips turned off for sleep are turned on, waiting up to 2 minutes for the connection, and **5 seconds later "power on" is sent once more** (`WAKE_REPEAT_DELAY`). The controller never acknowledges a write, so a "power on" lost on a link that is still settling would leave the strip dark while the app shows it on. The repeat is skipped if the strip was turned off or released meanwhile, and also while any power command is still waiting in the queue (`has_pending("power")`). That last check matters: an "off" clicked while the link is down waits in `_pending`, and under "latest value per kind" a later automatic "on" would replace it and win. Night Light can do the same: on 2026-12-15 Windows switched it off less than a second after waking. Only this automatic power-on is repeated: repeating every command would double the traffic of a slider drag for a problem that only shows after waking.
+
 **Why its own thread?** A Windows message loop (`PumpMessages`) blocks forever. The window handler runs on that thread and blocks it for up to 4 s while waiting for the power-off, which is exactly what Windows expects from an app handling `WM_QUERYENDSESSION`.
 
 **Why `ctypes` for two functions when everything else uses `pywin32`?** `ShutdownBlockReasonCreate` and `SetProcessShutdownParameters` are not reliably exposed by `pywin32`, and declaring two functions with `ctypes` is short and explicit.
@@ -301,10 +335,11 @@ Task Scheduler's shutdown trigger fires on an event-log entry written during ste
 | --- | --- |
 | `test_bledom.py` | exact bytes and validation |
 | `test_protocol.py` | parsing, error cases, no interleaved lines under 8 threads |
-| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence, release, connect lock, blinking |
+| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence, release, connect lock, blinking, wake cancelling an attempt from before sleep, link tuning and its log |
+| `test_direct_client.py` | direct connect and scan fallback, link parameters in ms, the fast-link request kept until disconnect, no WinRT device or Windows 10 |
 | `test_state_store.py` | per-strip memory, the first format, removed strips, corrupted files |
 | `test_strips.py` | configuration validation, applying only the difference, targets, effective flags, group summary |
-| `test_app.py` | every command and error code, configure and targets, Night Light per group, wake, shutdown |
+| `test_app.py` | every command and error code, configure and targets, Night Light per group, wake and the repeated power-on, shutdown |
 | `test_night_light.py` | blob parsing, watcher reports only changes, a real registry read never raises |
 | `test_discovery.py` | strip flagging and sorting |
 

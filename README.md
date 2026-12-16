@@ -145,6 +145,7 @@ In development the app runs `.venv\Scripts\python.exe -m service` from the repo 
 - The installed app's task runs `LED Strip.exe --hidden`. When the app is installed, the development version keeps the task pointed at it.
 - Without an installed app, in a development checkout the task runs `electron.exe app --hidden`, which uses the last **build** in `app/out`: run `npm run build` after pulling changes, or autostart will run old code.
 - After a reboot, finding the strip can take up to a minute while Bluetooth reconnects your other devices.
+- After sleep, the service drops the old Bluetooth link and connects afresh. When it turns a strip back on for Night Light, it sends "on" once more 5 s later, in case the first command was lost. The service log records the link parameters (`Параметри з'єднання …`) after every connection, which helps if a strip still reacts slowly after waking.
 
 ## ✅ Continuous integration
 

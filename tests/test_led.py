@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 
 import pytest
@@ -8,7 +9,7 @@ from service import bledom
 from service.led import LedConnection, NoDeviceError, NotConnectedError, blink_unconfigured
 from service.state_store import StateStore
 
-from .fakes import FakeStrip, wait_until
+from .fakes import FakeClient, FakeStrip, wait_until
 
 ADDR = "AA:BB:CC:DD:EE:FF"
 
@@ -198,24 +199,161 @@ async def test_state_survives_restart(tmp_path):
     assert memory.color == (10, 20, 30) and memory.brightness == 70
 
 
-async def test_reconnect_now_keeps_an_attempt_in_progress(store):
-    strip = FakeStrip(default_connect=False)  # first attempt hangs, like a slow search
+async def test_wake_cancels_an_attempt_from_before_sleep(store):
+    strip = FakeStrip([False])  # the first attempt hangs across "sleep"
     led = make(strip, store)
     led.start()
     await wait_until(lambda: led.connection == "connecting")
-    led.reconnect_now()
-    await asyncio.sleep(0.05)
-    assert len(strip.clients) == 1  # the in-progress attempt was not restarted
+    led.wake()
+    await wait_until(lambda: led.connection == "connected")
+    assert len(strip.clients) == 2  # a fresh attempt, not the stale one
+    assert led._client is strip.clients[1]
+    await led.set_power(True)
+    assert strip.data == [bledom.power(True)]
     await led.stop()
 
 
-async def test_reconnect_now_drops_an_established_connection(store):
+async def test_wake_during_a_backoff_delay_retries_at_once(store):
+    strip = FakeStrip([OSError("asleep")])
+    led = make(strip, store, min_delay=5, max_delay=10)
+    led.start()
+    await wait_until(lambda: len(strip.attempts) == 1 and led.connection == "disconnected")
+    led.wake()
+    await wait_until(lambda: led.connection == "connected", timeout=1)
+    await led.stop()
+
+
+async def test_wake_drops_an_established_connection(store):
     strip = FakeStrip()
     led = make(strip, store)
     led.start()
     await wait_until(lambda: led.connection == "connected")
-    led.reconnect_now()
+    led.wake()
     await wait_until(lambda: len(strip.clients) == 2 and led.connection == "connected")
+    assert not strip.clients[0].connected
+    await led.stop()
+
+
+class DroppingClient(FakeClient):
+    """Connects, then loses the link at once, like a write failing on a reused link."""
+
+    async def connect(self):
+        await super().connect()
+        asyncio.get_running_loop().call_soon(self.strip.unplug)
+
+
+async def test_connection_that_drops_at_once_backs_off(store):
+    strip = FakeStrip()
+    strip.factory = lambda address, disconnected_callback=None, timeout=None: (
+        strip.clients.append(c := DroppingClient(strip, address, disconnected_callback)) or c
+    )
+    led = make(strip, store, min_delay=0.05, max_delay=1, stable_after=10)
+    led.start()
+    await asyncio.sleep(0.4)
+    # Without backoff this loops every few ms; with it: 0.05, 0.1, 0.2 s pauses.
+    assert 2 <= len(strip.attempts) <= 5
+    await led.stop()
+
+
+async def test_stable_connection_resets_the_backoff(store):
+    strip = FakeStrip()
+    led = make(strip, store, min_delay=0.05, max_delay=1, stable_after=0.05)
+    led.start()
+    await wait_until(lambda: led.connection == "connected")
+    await asyncio.sleep(0.1)  # longer than stable_after
+    strip.unplug()
+    await wait_until(lambda: len(strip.attempts) == 2 and led.connection == "connected", timeout=0.04)
+    await led.stop()
+
+
+async def test_stop_during_an_attempt_finishes_cleanly(store):
+    strip = FakeStrip(default_connect=False)
+    led = make(strip, store)
+    led.start()
+    await wait_until(lambda: led.connection == "connecting")
+    await asyncio.wait_for(led.stop(), 1)
+    assert all(t.done() for t in led._tasks) and led._attempt.done()
+
+
+class LinkClient(FakeClient):
+    """A FakeClient that also knows about link parameters, like DirectFirstClient."""
+
+    def __init__(self, *args, params=None, fast=True, fail=False):
+        super().__init__(*args)
+        self.params = params
+        self.fast = fast
+        self.fail = fail
+        self.watchers = []
+        self.fast_requests = 0
+
+    def request_fast_link(self):
+        if self.fail:
+            raise RuntimeError("boom")
+        self.fast_requests += 1
+        return self.fast
+
+    def link_parameters(self):
+        return self.params
+
+    def watch_link(self, callback):
+        self.watchers.append(callback)
+
+
+class LinkStrip(FakeStrip):
+    def __init__(self, **client_kw):
+        super().__init__()
+        self.client_kw = client_kw
+
+    def factory(self, address, disconnected_callback=None, timeout=None):
+        client = LinkClient(self, address, disconnected_callback, **self.client_kw)
+        self.clients.append(client)
+        return client
+
+
+PARAMS = {"interval_ms": 7.5, "latency": 0, "timeout_ms": 2000}
+
+
+async def test_connecting_asks_for_a_fast_link_and_logs_it(store, caplog):
+    caplog.set_level(logging.INFO, logger="service.led")
+    strip = LinkStrip(params=PARAMS)
+    led = make(strip, store)
+    led.start()
+    await wait_until(lambda: led.connection == "connected")
+    client = strip.clients[0]
+    assert client.fast_requests == 1
+    assert "інтервал 7.50 мс, затримка 0, тайм-аут 2000 мс" in caplog.text
+    client.watchers[0]({"interval_ms": 30.0, "latency": 0, "timeout_ms": 2000})
+    assert "змінила параметри з'єднання" in caplog.text and "інтервал 30.00 мс" in caplog.text
+    await led.stop()
+
+
+async def test_link_without_parameters_only_warns(store, caplog):
+    strip = LinkStrip(params=None, fast=False)
+    led = make(strip, store)
+    led.start()
+    await led.set_power(True)
+    assert led.connection == "connected" and strip.data == [bledom.power(True)]
+    assert "швидкий режим" in caplog.text and "недоступні" in caplog.text
+    await led.stop()
+
+
+async def test_fast_link_not_available_is_logged_as_such(store, caplog):
+    strip = LinkStrip(params=PARAMS, fast=None)
+    led = make(strip, store)
+    led.start()
+    await wait_until(lambda: led.connection == "connected")
+    assert "Швидкий режим з'єднання" in caplog.text and "недоступний" in caplog.text
+    assert "Windows не дала" not in caplog.text
+    await led.stop()
+
+
+async def test_link_tuning_error_does_not_break_the_connection(store, caplog):
+    strip = LinkStrip(params=PARAMS, fail=True)
+    led = make(strip, store)
+    led.start()
+    await led.set_power(True)
+    assert led.connection == "connected" and strip.data == [bledom.power(True)]
+    assert "Не вдалося налаштувати з'єднання" in caplog.text
     await led.stop()
 
 

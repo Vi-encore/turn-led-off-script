@@ -46,7 +46,8 @@ class FakeNightLight:
 
 
 class Env:
-    def __init__(self, tmp_path, *, night_active=False, connect_results=None, min_delay=0.01, implicit=None, grace=10.0):
+    def __init__(self, tmp_path, *, night_active=False, connect_results=None, min_delay=0.01, implicit=None, grace=10.0,
+                 wake_repeat_delay=0.05):
         self.fakes: dict[str, FakeStrip] = {}
         self.connect_results = connect_results or {}
         self.min_delay = min_delay
@@ -62,6 +63,7 @@ class Env:
             blink=self.fake_blink,
             implicit_config=implicit,
             configure_grace=grace,
+            wake_repeat_delay=wake_repeat_delay,
         )
         self._id = 0
 
@@ -466,6 +468,66 @@ async def test_resume_turns_on_strips_with_both_checkboxes(env):
     await wait_until(lambda: bledom.power(True) in env.data(TABLE))
     await asyncio.sleep(0.05)
     assert env.data(BED) == []
+
+
+async def test_resume_repeats_the_power_on_once(env):
+    await env.configure([{"address": TABLE, "night_light": True, "off_with_pc": True}])
+    env.night.current = True
+    env.service.on_resume()
+    await wait_until(lambda: env.data(TABLE).count(bledom.power(True)) == 2)
+    await asyncio.sleep(0.15)
+    assert env.data(TABLE).count(bledom.power(True)) == 2
+
+
+async def test_resume_repeat_skipped_when_turned_off_meanwhile(make_env):
+    env = make_env(wake_repeat_delay=0.2)
+    await env.configure([{"address": TABLE, "night_light": True, "off_with_pc": True}])
+    env.night.current = True
+    env.service.on_resume()
+    await wait_until(lambda: bledom.power(True) in env.data(TABLE))
+    await env.call("power", on=False, target={"strip": TABLE})
+    await asyncio.sleep(0.35)
+    assert env.data(TABLE).count(bledom.power(True)) == 1
+    assert env.data(TABLE)[-1] == bledom.power(False)
+
+
+async def test_resume_repeat_does_not_override_a_pending_off(make_env):
+    # The user (or Night Light) turns the strip off while the link is down:
+    # the "off" waits in the queue, and the repeat must not replace it.
+    env = make_env(wake_repeat_delay=0.2)
+    await env.configure([{"address": TABLE, "night_light": True, "off_with_pc": True}])
+    fake, led = env.fakes[TABLE], env.led(TABLE)
+    env.night.current = True
+    env.service.on_resume()
+    await wait_until(lambda: bledom.power(True) in env.data(TABLE))
+    fake.default_connect = False  # reconnect attempts hang
+    fake.unplug()
+    await asyncio.sleep(0.03)
+    off = asyncio.create_task(env.call("power", on=False, target={"strip": TABLE}))
+    await asyncio.sleep(0.22)  # the repeat came due while "off" was pending
+    fake.default_connect = True
+    led.wake()
+    await off
+    await wait_until(lambda: env.data(TABLE)[-1] == bledom.power(False))
+    assert env.data(TABLE).count(bledom.power(True)) == 1
+
+
+async def test_resume_repeat_skipped_for_a_strip_released_meanwhile(make_env):
+    env = make_env(wake_repeat_delay=0.2)
+    await env.configure([{"address": TABLE, "night_light": True, "off_with_pc": True}])
+    env.night.current = True
+    env.service.on_resume()
+    await wait_until(lambda: bledom.power(True) in env.data(TABLE))
+    env.led(TABLE).set_released(True)
+    await asyncio.sleep(0.35)
+    assert env.data(TABLE).count(bledom.power(True)) == 1
+
+
+async def test_manual_power_on_is_sent_once(env):
+    await env.configure([{"address": TABLE}])
+    await env.call("power", on=True, target={"strip": TABLE})
+    await asyncio.sleep(0.15)
+    assert env.data(TABLE) == [bledom.power(True)]
 
 
 async def test_resume_power_on_waits_for_a_slow_connection(make_env):
