@@ -489,3 +489,146 @@ async def test_blink_waits_for_its_turn_to_connect():
         assert strip.attempts == []
     await task
     assert len(strip.data) == 6
+
+
+# ------------------------------------------------------------- color stream
+
+
+async def streaming_led(strip, store, **kw):
+    """A connected strip that is on and in a stream, with an empty write log."""
+    led = make(strip, store, **kw)
+    led.start()
+    await led.set_power(True)
+    await wait_until(lambda: led.idle)
+    led.begin_stream()
+    strip.writes.clear()
+    return led
+
+
+async def test_stream_is_rate_limited_and_ends_with_the_latest_color(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    started = time.monotonic()
+    n = 0
+    while time.monotonic() - started < 1.0:
+        led.stream_color((n % 256, 1, 2))
+        n += 1
+        await asyncio.sleep(0.001)
+    last = ((n - 1) % 256, 1, 2)
+    await wait_until(lambda: strip.data[-1] == bledom.color(*last))
+    times = [t for t, _ in strip.writes]
+    rate = (len(times) - 1) / (times[-1] - times[0])
+    assert 28 <= rate <= 30.5
+    await led.stop()
+
+
+async def test_streamed_colors_are_not_remembered_or_reported(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    store.update(color=(255, 140, 60))
+    led.changes.clear()
+    led.stream_color((0, 0, 255))
+    await wait_until(lambda: strip.data == [bledom.color(0, 0, 255)])
+    assert store.color == (255, 140, 60)
+    assert led.snapshot()["color"] == [255, 140, 60]
+    assert led.changes == []
+    assert led.stream_sent == 1
+    await led.stop()
+
+
+async def test_power_goes_before_a_streamed_color_and_off_stops_the_stream(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    off = asyncio.create_task(led.set_power(False))
+    await asyncio.sleep(0)
+    led.stream_color((1, 2, 3))
+    await off
+    led.stream_color((4, 5, 6))
+    await asyncio.sleep(0.05)
+    assert strip.data == [bledom.power(False)]
+    await led.stop()
+
+
+async def test_power_on_shows_the_streamed_color_not_the_remembered_one(store):
+    store.update(color=(255, 0, 0), brightness=40)
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    led.stream_color((0, 0, 255))
+    await led.set_power(False)
+    strip.writes.clear()
+    await led.set_power(True)
+    await wait_until(lambda: len(strip.data) == 3)
+    assert strip.data[0] == bledom.power(True)
+    assert set(strip.data[1:]) == {bledom.color(0, 0, 255), bledom.brightness(40)}
+    await led.stop()
+
+
+async def test_brightness_commands_do_not_starve_the_stream(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store, stream_interval=0.001)
+    tasks = []
+    for level in range(20):
+        tasks.append(asyncio.create_task(led.set_brightness(level)))
+        led.stream_color((level, 0, 0))
+        await asyncio.sleep(0.005)
+    await asyncio.gather(*tasks)
+    assert sum(d[2] == 0x05 for d in strip.data) >= 5  # streamed colors
+    assert bledom.brightness(19) in strip.data
+    await led.stop()
+
+
+async def test_reconnect_sends_only_the_latest_streamed_color(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store, stable_after=0)
+    strip.default_connect = OSError("gone")
+    strip.unplug()
+    await wait_until(lambda: led.connection != "connected")
+    for n in range(5):
+        led.stream_color((n, 0, 0))
+    strip.default_connect = True
+    await wait_until(lambda: strip.data)
+    await asyncio.sleep(0.05)
+    assert strip.data == [bledom.color(4, 0, 0)]
+    await led.stop()
+
+
+async def test_color_command_during_a_stream_waits_for_its_end(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    led.changes.clear()
+    await led.set_color(255, 0, 0)
+    assert led.changes[-1]["color"] == [255, 0, 0]
+    await asyncio.sleep(0.02)
+    assert strip.data == []
+    led.stream_color((0, 0, 255))
+    led.end_stream(restore_color=True)
+    await wait_until(lambda: strip.data and led.idle)
+    assert strip.data == [bledom.color(255, 0, 0)]  # the waiting streamed color is dropped
+    await led.stop()
+
+
+async def test_end_of_stream_without_a_remembered_color_sends_nothing(store):
+    strip = FakeStrip()
+    led = await streaming_led(strip, store)
+    led.end_stream(restore_color=True)
+    await asyncio.sleep(0.02)
+    assert strip.data == []
+    await led.stop()
+
+
+async def test_cancelled_power_off_is_still_sent_after_reconnecting(store):
+    # Sleep: the wait for "off" is cut short, but the strip must not stay lit.
+    strip = FakeStrip()
+    led = make(strip, store)
+    led.start()
+    await led.set_power(True)
+    strip.default_connect = OSError("gone")
+    strip.unplug()
+    await wait_until(lambda: led.connection != "connected")
+    task = asyncio.create_task(led.set_power(False))
+    await wait_until(lambda: led.has_pending("power"))
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    strip.default_connect = True
+    await wait_until(lambda: strip.data[-1] == bledom.power(False))
+    await led.stop()

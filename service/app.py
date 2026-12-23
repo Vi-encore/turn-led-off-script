@@ -12,6 +12,7 @@ never has to think about locks.
 
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 from bleak.exc import BleakBluetoothNotAvailableError
@@ -19,6 +20,7 @@ from bleak.exc import BleakBluetoothNotAvailableError
 from . import bledom, discovery, protocol
 from .led import LedConnection, NoDeviceError, NotConnectedError, blink_unconfigured
 from .protocol import ErrorCode, ProtocolError
+from .stream import ColorStream, wait_written
 from .strips import MAC_RE, GroupConfig, StripConfig, Strips, parse_config
 
 log = logging.getLogger(__name__)
@@ -32,6 +34,9 @@ SLOW_BLUETOOTH_TIMEOUT = 120.0
 # settling (the controller never acknowledges writes, so nobody would know).
 # It is sent once more after this delay.
 WAKE_REPEAT_DELAY = 5.0
+# How long to wait for strips to get their own color back after a stream, when
+# the connection is about to be closed.
+STREAM_RESTORE_TIMEOUT = 1.0
 
 
 class Service:
@@ -59,6 +64,8 @@ class Service:
         self.wake_repeat_delay = wake_repeat_delay
         self.configured = False
         self.night_active: bool | None = None
+        self.stream: ColorStream | None = None
+        self._configuring = asyncio.Lock()
 
         strips.on_change = self.emit_state
         self._stopped = asyncio.Event()
@@ -70,6 +77,9 @@ class Service:
             "power": self.cmd_power,
             "set_color": self.cmd_set_color,
             "set_brightness": self.cmd_set_brightness,
+            "stream_start": self.cmd_stream_start,
+            "stream_color": self.cmd_stream_color,
+            "stream_stop": self.cmd_stream_stop,
             "identify": self.cmd_identify,
             "scan": self.cmd_scan,
             "shutdown": self.cmd_shutdown,
@@ -98,11 +108,16 @@ class Service:
         await self._apply_config(strips, groups)
 
     async def _apply_config(self, strips: list[StripConfig], groups: list[GroupConfig]) -> None:
-        first = not self.configured
-        self.configured = True
-        await self.strips.configure(strips, groups)
-        if first:
-            self._startup_actions()
+        # One at a time: giving strips back takes a moment, and a later
+        # configuration must not be overwritten by an earlier one.
+        async with self._configuring:
+            first = not self.configured
+            self.configured = True
+            await self._release_from_stream(strips, groups)
+            await self.strips.configure(strips, groups)
+            self._extend_stream()
+            if first:
+                self._startup_actions()
 
     def _startup_actions(self) -> None:
         # Startup only ever turns strips ON (spec: "startup behavior"). They
@@ -124,6 +139,9 @@ class Service:
         # finish turning the strips off before letting go of the connections.
         if self._system_power_off is not None and not self._system_power_off.done():
             await asyncio.wait([self._system_power_off], timeout=SYSTEM_POWER_OFF_TIMEOUT)
+        if self.stream is not None:
+            leds = self._end_stream("сервіс зупиняється")
+            await wait_written(leds, STREAM_RESTORE_TIMEOUT)
         for task in list(self._tasks):
             task.cancel()
         if self.night_light is not None:
@@ -134,7 +152,11 @@ class Service:
     # ------------------------------------------------------------ messaging
 
     def state(self) -> dict:
-        return {**self.strips.summary(), "night_light": {"active": bool(self.night_active)}}
+        return {
+            **self.strips.summary(),
+            "night_light": {"active": bool(self.night_active)},
+            "stream": self.stream.target if self.stream else None,
+        }
 
     def emit_state(self) -> None:
         self.writer.write(protocol.event("state", self.state()))
@@ -189,6 +211,9 @@ class Service:
         if not isinstance(on, bool):
             raise ProtocolError(ErrorCode.INVALID_PARAMS, "'on' must be true or false")
         leds = self.strips.resolve(params.get("target"), allow_all=True)
+        if self.stream is not None:
+            for led in leds:
+                self.stream.set_power_after(led, on)
         return await self._each(leds, lambda led: led.set_power(on))
 
     async def cmd_set_color(self, params: dict) -> dict:
@@ -202,6 +227,52 @@ class Service:
         level = params.get("level")
         bledom.brightness(level)
         return await self._each(leds, lambda led: led.set_brightness(level))
+
+    async def cmd_stream_start(self, params: dict) -> dict:
+        # Not while a configuration is being applied: the stream would start
+        # with strips that are just leaving the target.
+        async with self._configuring:
+            # A power command received just before this one reaches the strip's
+            # queue one loop step later (see _each); it must count.
+            await asyncio.sleep(0)
+            return self._start_stream(params.get("target"))
+
+    def _start_stream(self, target) -> dict:
+        leds = self.strips.resolve(target)
+        if not any(led.connection == "connected" for led in leds):
+            raise NotConnectedError("стрічка не підключена")
+        if "strip" in target:
+            target = {"strip": target["strip"].upper()}
+
+        stream = ColorStream(target, self._send_stream_power)
+        old = self.stream
+        # A strip that stays in the stream keeps the power state from before
+        # the first one; its power now is only the stream's doing.
+        after = {led: old.power_after(led) if old and led in old else led.settled_power for led in leds}
+        if old is not None:
+            for led in old.leds:
+                old.remove(led, restore=led not in after)
+            self._log_stream_end(old, "почалася інша")
+        self.stream = stream
+        for led, power_after in after.items():
+            stream.add(led, power_after)
+        log.info("Трансляцію кольору почато: %s", target)
+        self.emit_state()
+        return self.state()
+
+    async def cmd_stream_color(self, params: dict) -> None:
+        if self.stream is None:
+            raise ProtocolError(ErrorCode.NO_STREAM, "трансляцію не запущено")
+        color = params.get("r"), params.get("g"), params.get("b")
+        bledom.color(*color)  # validate
+        self.stream.send(color)
+
+    async def cmd_stream_stop(self, params: dict) -> dict:
+        # The same lock, so a stop never overtakes the start sent before it.
+        async with self._configuring:
+            if self.stream is not None:
+                self._end_stream("зупинив клієнт")
+            return self.state()
 
     async def cmd_identify(self, params: dict) -> dict:
         address = params.get("address")
@@ -242,6 +313,55 @@ class Service:
             raise errors[0]
         return self.state()
 
+    # ---------------------------------------------------------- color stream
+
+    def _send_stream_power(self, led: LedConnection, on: bool, reason: str, withdraw: bool) -> asyncio.Task:
+        return self._spawn(self._set_power_logged(led, on, reason, SLOW_BLUETOOTH_TIMEOUT, withdraw))
+
+    def _end_stream(self, reason: str, turning_off: list[LedConnection] = ()) -> list[LedConnection]:
+        """Give every strip back. Those in `turning_off` are turned off by the
+        caller, so nothing is sent to them here."""
+        stream, self.stream = self.stream, None
+        leds = stream.leds
+        for led in leds:
+            stream.remove(led, restore=led not in turning_off)
+        self._log_stream_end(stream, reason)
+        self.emit_state()
+        return leds
+
+    def _log_stream_end(self, stream: ColorStream, reason: str) -> None:
+        log.info(
+            "Трансляцію кольору завершено (%s): %.0f с, отримано кольорів: %d, надіслано: %d",
+            reason,
+            time.monotonic() - stream.started,
+            stream.received,
+            stream.total_sent(),
+        )
+
+    async def _release_from_stream(self, strips: list[StripConfig], groups: list[GroupConfig]) -> None:
+        """Before a new configuration: give back the strips it takes out of the
+        stream, while they are still connected."""
+        if self.stream is None:
+            return
+        staying = self.strips.usable_after(self.stream.target, strips, groups)
+        leaving = [led for led in self.stream.leds if led.address not in staying]
+        if not staying:
+            self._end_stream("змінилися налаштування")
+        else:
+            for led in leaving:
+                self.stream.remove(led)
+        if leaving:
+            await wait_written(leaving, STREAM_RESTORE_TIMEOUT)
+
+    def _extend_stream(self) -> None:
+        """After a new configuration: strips that joined the target join the stream."""
+        if self.stream is None:
+            return
+        # Strips that left are out already, see _release_from_stream.
+        for led in self.strips.resolve(self.stream.target):
+            if led not in self.stream:
+                self.stream.add(led, led.settled_power)
+
     # ----------------------------------------------------------- Night Light
 
     def on_night_light(self, active: bool) -> None:
@@ -253,11 +373,16 @@ class Service:
         self.emit_state()
         if previous is not None and self.configured:
             for led in self.strips.with_flag("night_light"):
-                self._spawn(self._set_power_logged(led, active, "нічник"))
+                if self.stream is not None and led in self.stream:
+                    self.stream.set_power_after(led, active)  # the stream wins until it ends
+                else:
+                    self._spawn(self._set_power_logged(led, active, "нічник"))
 
-    async def _set_power_logged(self, led: LedConnection, on: bool, reason: str, timeout: float | None = None) -> bool:
+    async def _set_power_logged(
+        self, led: LedConnection, on: bool, reason: str, timeout: float | None = None, withdraw_if_cancelled: bool = False
+    ) -> bool:
         try:
-            await led.set_power(on, timeout)
+            await led.set_power(on, timeout, withdraw_if_cancelled=withdraw_if_cancelled)
         except (NotConnectedError, NoDeviceError) as e:
             log.warning("Не вдалося %s стрічку %s (%s): %s", "увімкнути" if on else "вимкнути", led.address, reason, e)
             return False
@@ -269,15 +394,25 @@ class Service:
         """Shutdown / sleep: turn off every strip with "turn off with the PC", in parallel."""
         self._system_power_off = asyncio.current_task()
         leds = self.strips.with_flag("off_with_pc")
+        given_back: list[LedConnection] = []
+        if self.stream is not None:
+            streamed = self._end_stream("ПК вимикається або засинає", turning_off=leds)
+            given_back = [led for led in streamed if led not in leds]
         for led in leds:
             led.retry_now()  # if it is in a backoff delay, try connecting right away
         await asyncio.gather(
-            *(self._set_power_logged(led, False, "завершення роботи", SYSTEM_POWER_OFF_TIMEOUT) for led in leds)
+            *(self._set_power_logged(led, False, "завершення роботи", SYSTEM_POWER_OFF_TIMEOUT) for led in leds),
+            # Windows goes on as soon as this returns, so strips that stay on
+            # must have their own color back by then.
+            wait_written(given_back, STREAM_RESTORE_TIMEOUT),
         )
 
     def on_resume(self) -> None:
         # The old connections, and attempts started before sleep, are not to
         # be trusted after waking: start fresh ones.
+        if self.stream is not None:
+            # Normally ended before sleep; Windows does not always announce it.
+            self._end_stream("ПК прокинувся")
         for led in self.strips:
             if not led.released:
                 led.wake()

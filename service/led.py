@@ -5,7 +5,8 @@ Two background tasks do all the work:
 * the *connection task* keeps (re)connecting with an increasing delay and
   then waits until the connection is lost;
 * the *writer task* sends pending values to the strip, at most one write per
-  `write_interval`.
+  `write_interval`. During a color stream (see stream.py) it also sends the
+  latest streamed color, at its own faster rate.
 
 Callers never touch the Bluetooth client directly. They call set_power /
 set_color / set_brightness, which put the value into `_pending` and wait
@@ -33,6 +34,10 @@ log = logging.getLogger(__name__)
 # "power on" followed by the remembered color/brightness arrives in the right
 # order, and "power off" during shutdown is never stuck behind a color change.
 PRIORITY = ("power", "color", "brightness")
+
+# Streamed colors per second. The strip follows 60 (scripts/measure_stream.py),
+# but the screen is captured at most 30 times a second, so more has no use.
+STREAM_RATE = 30
 
 
 def describe_link(params: dict) -> str:
@@ -65,6 +70,7 @@ class LedConnection:
         min_delay: float = 2.0,
         max_delay: float = 60.0,
         write_interval: float = 0.05,
+        stream_interval: float = 1 / STREAM_RATE,
         startup_retry_delay: float = 1.0,
         startup_window: float = 120.0,
         connect_lock: asyncio.Semaphore | None = None,
@@ -79,6 +85,7 @@ class LedConnection:
         self._min_delay = min_delay
         self._max_delay = max_delay
         self._write_interval = write_interval
+        self._stream_interval = stream_interval
         # Right after the PC starts, the Bluetooth adapter is busy reconnecting
         # keyboards, mice and headphones, and a scan or a connection fails a
         # few times before it works. Waiting 2, 4, 8 s between those attempts
@@ -103,7 +110,19 @@ class LedConnection:
         self.power: bool | None = None
         self.connection = "disconnected" if address else "no_device"
 
+        # Color stream: temporary colors that never reach the memory or the state.
+        self.streaming = False
+        self.stream_sent = 0
+        self._stream_color: tuple[int, int, int] | None = None  # the latest one
+        self._stream_waiting = False  # _stream_color still has to be written
+        self._stream_started = 0.0  # when the last streamed color was written
+
         self._client = None
+        self._writing = False
+        self._last_kind: str | None = None
+        self._power_in_write: bool | None = None  # the power value being written now
+        self._blink: object | None = None  # identifies the running identify()
+        self._power_before_blink: bool | None = None
         self._pending: dict[str, _Pending] = {}
         self._connected = asyncio.Event()  # set while a client is usable
         self._lost = asyncio.Event()  # set to make the connection task drop the client
@@ -182,6 +201,22 @@ class LedConnection:
             return "no_device"
         return "released" if self.released else "disconnected"
 
+    @property
+    def power_ahead(self) -> bool | None:
+        """The power the strip will have once everything queued is written."""
+        if "power" in self._pending:
+            return self._pending["power"].value
+        return self.power if self._power_in_write is None else self._power_in_write
+
+    @property
+    def settled_power(self) -> bool | None:
+        """The same, but looking past the on/off of a strip that is blinking."""
+        return self._power_before_blink if self.blinking else self.power_ahead
+
+    @property
+    def blinking(self) -> bool:
+        return self._blink is not None
+
     def has_pending(self, kind: str) -> bool:
         """True while a value of this kind ("power", "color", "brightness") waits to be written."""
         return kind in self._pending
@@ -208,11 +243,25 @@ class LedConnection:
 
     # --------------------------------------------------------------- commands
 
-    async def set_power(self, on: bool, timeout: float | None = None) -> None:
-        await self._submit("power", bool(on), timeout)
+    async def set_power(self, on: bool, timeout: float | None = None, *, withdraw_if_cancelled: bool = False) -> None:
+        """Cancelling the caller normally leaves the command queued: "off" for
+        sleep must still arrive when the wait for it is cut short."""
+        await self._submit("power", bool(on), timeout, withdraw_if_cancelled)
 
     async def set_color(self, r: int, g: int, b: int, timeout: float | None = None) -> None:
         bledom.color(r, g, b)  # validate now, so a bad value fails before being queued
+        if self.streaming:
+            # The stream owns the strip for now: remember the color, so it is
+            # what the strip returns to when the stream ends.
+            self._check_usable()
+            self.store.update(color=(r, g, b))
+            # An older color still in the queue would overwrite this one.
+            older = self._pending.pop("color", None)
+            if older is not None:
+                self._complete(older)
+            log.info("Колір %s запам'ятовано до кінця трансляції", (r, g, b))
+            self.on_change()
+            return
         await self._submit("color", (r, g, b), timeout)
 
     async def set_brightness(self, level: int, timeout: float | None = None) -> None:
@@ -227,19 +276,70 @@ class LedConnection:
         """
         if self.connection != "connected":
             raise NotConnectedError("стрічка не підключена")
-        was_off = self.power is False
-        for _ in range(3):
-            await self.set_power(was_off)
-            await asyncio.sleep(self._blink_interval)
-            await self.set_power(not was_off)
-            await asyncio.sleep(self._blink_interval)
+        before = self.settled_power
+        was_off = before is False
+        blink = self._blink = object()
+        self._power_before_blink = before
+        try:
+            for on in (was_off, not was_off) * 3:
+                await self.set_power(on)
+                await asyncio.sleep(self._blink_interval)
+                if self._blink is not blink:
+                    return  # a stream started or ended and set the power itself
+        finally:
+            if self._blink is blink:
+                self._blink = None
 
-    async def _submit(self, kind: str, value: Any, timeout: float | None) -> None:
+    # ---------------------------------------------------------- color stream
+
+    def begin_stream(self) -> None:
+        self._blink = None
+        self.streaming = True
+        self.stream_sent = 0
+        self._stream_color = None
+        self._stream_waiting = False
+
+    def stream_color(self, color: tuple[int, int, int]) -> None:
+        """Show a streamed color as soon as possible; a newer one replaces it.
+
+        Returns at once and reports nothing back: by the time an answer came,
+        the color would be outdated.
+        """
+        self._stream_color = color
+        self._stream_waiting = True
+        # The remembered color that a power-on queued (nobody waits for it)
+        # would only flash before this one.
+        queued = self._pending.get("color")
+        if queued is not None and not queued.futures:
+            del self._pending["color"]
+        self._wake_writer.set()
+
+    def end_stream(self, restore_color: bool) -> None:
+        self._blink = None
+        self.streaming = False
+        self._stream_color = None
+        self._stream_waiting = False
+        if restore_color and self.color is not None and "color" not in self._pending:
+            self._pending["color"] = _Pending(self.color)
+            self._wake_writer.set()
+
+    @property
+    def idle(self) -> bool:
+        """True when no command is queued or being written."""
+        return not self._pending and not self._writing
+
+    # ------------------------------------------------------------- the queue
+
+    def _check_usable(self) -> None:
         if self.address is None:
             raise NoDeviceError("адресу стрічки не задано")
         if self.released:
             raise NotConnectedError("стрічку відключено вручну")
 
+    async def _submit(
+        self, kind: str, value: Any, timeout: float | None, withdraw_if_cancelled: bool = False
+    ) -> None:
+        self._check_usable()
         fut = asyncio.get_running_loop().create_future()
         # We wait on a shield of fut, so if our waiter is cancelled (service
         # stopping) nobody reads fut's exception and asyncio logs a scary
@@ -262,12 +362,19 @@ class LedConnection:
             # Withdraw the request: a "power on" that silently fires two
             # minutes later, when the strip finally connects, would be a
             # surprise, not a feature.
-            pending = self._pending.get(kind)
-            if pending and fut in pending.futures:
-                pending.futures.remove(fut)
-                if not pending.futures:
-                    del self._pending[kind]
+            self._withdraw(kind, fut)
             raise NotConnectedError("стрічка не підключена") from None
+        except asyncio.CancelledError:
+            if withdraw_if_cancelled:
+                self._withdraw(kind, fut)
+            raise
+
+    def _withdraw(self, kind: str, fut: asyncio.Future) -> None:
+        pending = self._pending.get(kind)
+        if pending and fut in pending.futures:
+            pending.futures.remove(fut)
+            if not pending.futures:
+                del self._pending[kind]
 
     def _fail_pending(self, exc: Exception | None) -> None:
         if exc is None:
@@ -280,36 +387,96 @@ class LedConnection:
 
     # ---------------------------------------------------------- writer task
 
+    def _next_kind(self) -> str | None:
+        """What to write next: a queued kind, "stream", or None."""
+        if "power" in self._pending:
+            return "power"
+        # A strip that is off gets no streamed colors.
+        stream = self.streaming and self._stream_waiting and self.power is True
+        queued = next((k for k in PRIORITY if k in self._pending), None)
+        # Take turns, or dragging the brightness slider would freeze the stream.
+        if stream and (queued is None or self._last_kind != "stream"):
+            return "stream"
+        return queued
+
     async def _writer_loop(self) -> None:
         while True:
-            if not self._pending:
+            if self._next_kind() is None:
                 self._wake_writer.clear()
                 await self._wake_writer.wait()
                 continue
             await self._connected.wait()
-            if not self._pending:
+            kind = self._next_kind()
+            if kind is None:
                 continue  # requests timed out and were withdrawn while we waited
 
-            kind = next(k for k in PRIORITY if k in self._pending)
-            pending = self._pending.pop(kind)
+            self._last_kind = kind
+            self._writing = True
             try:
-                await self._write(kind, pending.value)
-            except Exception as e:  # noqa: BLE001 - any write failure means "connection is bad"
-                log.warning("Не вдалося надіслати %s: %s", kind, e)
-                # Put the value back unless a newer one arrived meanwhile,
-                # then let the connection task reconnect.
-                if kind in self._pending:
-                    self._pending[kind].futures.extend(pending.futures)
+                if kind == "stream":
+                    await self._write_stream()
                 else:
-                    self._pending[kind] = pending
-                self._connected.clear()
-                self._lost.set()
-                continue
+                    await self._write_pending(kind)
+            finally:
+                self._writing = False
+            if not self._connected.is_set():
+                continue  # the write failed; wait for the new connection
+            if kind == "stream":
+                await self._stream_pause()
+            else:
+                await asyncio.sleep(self._write_interval)
 
-            for fut in pending.futures:
-                if not fut.done():
-                    fut.set_result(None)
-            await asyncio.sleep(self._write_interval)
+    async def _write_pending(self, kind: str) -> None:
+        pending = self._pending.pop(kind)
+        if kind == "power":
+            self._power_in_write = pending.value
+        try:
+            await self._write(kind, pending.value)
+        except Exception as e:  # noqa: BLE001 - any write failure means "connection is bad"
+            log.warning("Не вдалося надіслати %s: %s", kind, e)
+            # Put the value back unless a newer one arrived meanwhile,
+            # then let the connection task reconnect.
+            if kind in self._pending:
+                self._pending[kind].futures.extend(pending.futures)
+            else:
+                self._pending[kind] = pending
+            self._connection_failed()
+            return
+        finally:
+            self._power_in_write = None
+        self._complete(pending)
+
+    @staticmethod
+    def _complete(pending: _Pending) -> None:
+        for fut in pending.futures:
+            if not fut.done():
+                fut.set_result(None)
+
+    async def _write_stream(self) -> None:
+        self._stream_started = time.perf_counter()
+        self._stream_waiting = False  # before the write: a newer color may arrive during it
+        try:
+            await self._client.write_gatt_char(
+                bledom.CHARACTERISTIC_UUID, bledom.color(*self._stream_color), response=False
+            )
+        except Exception as e:  # noqa: BLE001 - as above
+            log.warning("Не вдалося надіслати колір трансляції: %s", e)
+            self._stream_waiting = True
+            self._connection_failed()
+            return
+        self.stream_sent += 1
+
+    async def _stream_pause(self) -> None:
+        # Not asyncio.sleep: on Windows it is only accurate to about 16 ms, and
+        # 33 ms would become 46 (22 colors per second). time.sleep uses a
+        # high-resolution timer; in a thread it does not block the loop.
+        remaining = self._stream_started + self._stream_interval - time.perf_counter()
+        if remaining > 0:
+            await asyncio.to_thread(time.sleep, remaining)
+
+    def _connection_failed(self) -> None:
+        self._connected.clear()
+        self._lost.set()
 
     async def _write(self, kind: str, value: Any) -> None:
         if kind == "power":
@@ -321,6 +488,7 @@ class LedConnection:
 
         # Write *without response*: the BLEDOM controller does not acknowledge
         # writes, and waiting for an ack it never sends only adds latency.
+        remembered = self.color
         await self._client.write_gatt_char(bledom.CHARACTERISTIC_UUID, data, response=False)
         log.info("Надіслано %s=%s", kind, value)
 
@@ -329,7 +497,9 @@ class LedConnection:
             if value:
                 self._queue_remembered()
         elif kind == "color":
-            self.store.update(color=value)
+            # Unless a stream started and a newer color was picked during the write.
+            if self.color == remembered:
+                self.store.update(color=value)
         else:
             self.store.update(brightness=value)
         self.on_change()
@@ -338,8 +508,11 @@ class LedConnection:
         """After power-on, re-apply the remembered color and brightness.
 
         Only if the caller has not already queued a newer value of that kind.
+        During a stream its latest color takes the place of the remembered one.
         """
-        if self.color is not None and "color" not in self._pending:
+        if self.streaming and self._stream_color is not None:
+            self._stream_waiting = True
+        elif self.color is not None and "color" not in self._pending:
             self._pending["color"] = _Pending(self.color)
         if self.brightness is not None and "brightness" not in self._pending:
             self._pending["brightness"] = _Pending(self.brightness)
@@ -408,6 +581,9 @@ class LedConnection:
             self._ever_connected = True
             log.info("Підключено за %.1f с", time.monotonic() - attempt_started)
             self._tune_link(client)
+            if self._stream_color is not None:
+                self._stream_waiting = True  # the strip may have missed or lost it
+                self._wake_writer.set()
             self._connected.set()
             self._set_connection("connected")
             connected_at = time.monotonic()

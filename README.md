@@ -175,13 +175,14 @@ Running the workflow by hand (Actions → Release → *Run workflow*) is a dry r
 
 ## 🔧 Diagnostics
 
-Run these with the app closed: the strip accepts only one connection at a time.
+Run these with the strip's connection switched off in the app, or with the app closed: the strip accepts only one connection at a time.
 
 | Script | What it checks |
 | --- | --- |
 | `scripts/direct_connect_check.py` | Whether Windows can connect to the strip by address without scanning |
 | `scripts/try_commands.py [address]` | Power, color and brightness commands one by one, so you can see which the strip accepts |
 | `scripts/diagnose_colors.py` | Why some color commands are ignored |
+| `scripts/measure_stream.py [address]` | How many color changes per second the strip follows and how far it lags behind the screen (film the window and the strip together; `--dry-run` works without Bluetooth) |
 
 Run them as `.venv\Scripts\python scripts\<name>.py`.
 
