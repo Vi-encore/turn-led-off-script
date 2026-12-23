@@ -13,6 +13,7 @@ export interface TrayText {
   turnOnAll: string
   turnOffAll: string
   nightLightSync: string
+  screenColor: string
   /** The name of a strip without one. */
   stripN(n: number): string
   startWithWindows: string
@@ -28,6 +29,8 @@ export interface TrayText {
     allOff: string
     /** Followed by the names of the strips that cannot be reached. */
     unreachable: string
+    /** Added while a strip or group follows the screen. */
+    screenColor: string
   }
   hint: { title: string; body: string }
 }
@@ -40,6 +43,7 @@ export const TRAY_TEXT: Record<Language, TrayText> = {
     turnOnAll: 'Увімкнути всі стрічки',
     turnOffAll: 'Вимкнути всі стрічки',
     nightLightSync: 'Синхронізація з нічником',
+    screenColor: 'Колір екрана',
     stripN: (n) => `Стрічка ${n}`,
     startWithWindows: 'Запускати з Windows',
     quit: 'Вийти',
@@ -53,6 +57,7 @@ export const TRAY_TEXT: Record<Language, TrayText> = {
       someOn: (on, total) => `увімкнено ${on} з ${total}`,
       allOff: 'усі стрічки вимкнені',
       unreachable: 'немає зв’язку',
+      screenColor: 'повторює колір екрана',
     },
     hint: {
       title: 'LED Strip працює далі',
@@ -66,6 +71,7 @@ export const TRAY_TEXT: Record<Language, TrayText> = {
     turnOnAll: 'Turn all strips on',
     turnOffAll: 'Turn all strips off',
     nightLightSync: 'Sync with Night light',
+    screenColor: 'Screen color',
     stripN: (n) => `Strip ${n}`,
     startWithWindows: 'Start with Windows',
     quit: 'Quit',
@@ -79,6 +85,7 @@ export const TRAY_TEXT: Record<Language, TrayText> = {
       someOn: (on, total) => `${on} of ${total} on`,
       allOff: 'all strips are off',
       unreachable: 'no connection',
+      screenColor: 'follows the screen color',
     },
     hint: {
       title: 'LED Strip keeps running',

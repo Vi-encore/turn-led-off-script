@@ -5,6 +5,7 @@ import { GroupMembers } from './components/GroupMembers'
 import { LanguageSelect } from './components/LanguageSelect'
 import { StatusHeader } from './components/StatusHeader'
 import { StripsSection } from './components/StripsSection'
+import { followsScreen } from './components/ScreenSyncCard'
 import { TabBar } from './components/TabBar'
 import { TabControls } from './components/TabControls'
 import { Toasts } from './components/Toasts'
@@ -21,7 +22,7 @@ export function App() {
 }
 
 function MainWindow() {
-  const { state, strips, views, toasts, onError, serviceReady, statusOf } = useControls()
+  const { state, strips, screenSync, views, toasts, onError, serviceReady, statusOf } = useControls()
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   // A tab that disappeared (strip removed, group split) falls back to the first one.
   const view = views.find((v) => v.key === selectedKey) ?? views[0] ?? null
@@ -38,11 +39,18 @@ function MainWindow() {
           nightLightActive={state?.night_light.active ?? null}
           controlsEnabled={status.controlsEnabled}
           serviceReady={serviceReady}
+          screenSync={screenSync}
           order="window"
           onError={onError}
         >
           {view && strips && view.tab.kind === 'group' && (
-            <GroupMembers view={view} strips={strips} serviceReady={serviceReady} onError={onError} />
+            <GroupMembers
+              view={view}
+              strips={strips}
+              serviceReady={serviceReady}
+              followsScreen={followsScreen(screenSync, view)}
+              onError={onError}
+            />
           )}
         </TabControls>
       </div>

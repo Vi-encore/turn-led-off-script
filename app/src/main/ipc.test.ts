@@ -19,6 +19,7 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
   const settings = { update, current } as unknown as SettingsStore
   let autostartOn = false
   const autostart = { refresh: vi.fn(async () => autostartOn), set: vi.fn(async (v: boolean) => (autostartOn = v)) }
+  const screenSync = { info: { target: null } as never, start: vi.fn(async () => {}), stop: vi.fn(), update: vi.fn(), onPowerOff: vi.fn() }
   const showMainWindow = vi.fn()
   const hidePopup = vi.fn()
   const onLanguageChanged = vi.fn()
@@ -28,6 +29,7 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
     // A fake event marks itself untrusted; every other call is the app's page.
     trustedSender: (event) => (event as { untrusted?: boolean }).untrusted !== true,
     supervisor,
+    screenSync,
     settings,
     systemLanguages: () => ['uk', 'en-US'],
     autostart,
@@ -39,7 +41,7 @@ function setup(requestImpl?: (...args: unknown[]) => Promise<unknown>) {
     onAppearanceChanged,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
-  return { call, request, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged, onAppearanceChanged }
+  return { call, request, screenSync, update, reconfigure, current, handlers, autostart, showMainWindow, hidePopup, onLanguageChanged, onStripsChanged, onAppearanceChanged }
 }
 
 describe('registerIpc', () => {
@@ -67,6 +69,9 @@ describe('registerIpc', () => {
         Channels.setLanguage,
         Channels.getAppearance,
         Channels.setAppearance,
+        Channels.getScreenSync,
+        Channels.setScreenSync,
+        Channels.changeScreenSync,
         Channels.getAutostart,
         Channels.setAutostart,
         Channels.showMainWindow,
@@ -243,5 +248,48 @@ describe('registerIpc', () => {
     const result = (await call(Channels.setLanguage, 'de')) as { ok: false; error: { code: string } }
     expect(result.error.code).toBe('invalid_args')
     expect(update).not.toHaveBeenCalled()
+  })
+})
+
+describe('screen color', () => {
+  it('starts for a strip or group and stops with null', async () => {
+    const { call, screenSync } = setup()
+    expect(await call(Channels.setScreenSync, { strip: ADDR.toLowerCase() })).toMatchObject({ ok: true })
+    expect(screenSync.start).toHaveBeenCalledWith({ strip: ADDR })
+    await call(Channels.setScreenSync, null)
+    expect(screenSync.stop).toHaveBeenCalledOnce()
+  })
+
+  it.each([[{ all: true }], [undefined], ['x']])('refuses the target %j', async (target) => {
+    const { call, screenSync } = setup()
+    expect(await call(Channels.setScreenSync, target)).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
+    expect(screenSync.start).not.toHaveBeenCalled()
+  })
+
+  it('checks the mode and the monitor', async () => {
+    const { call, screenSync } = setup()
+    await call(Channels.changeScreenSync, { mode: 'fast', displayId: '7', warmth: 70 })
+    expect(screenSync.update).toHaveBeenCalledWith({ mode: 'fast', displayId: '7', warmth: 70 })
+    for (const bad of [{}, { mode: 'disco' }, { displayId: 7 }, { warmth: 101 }, { warmth: '5' }, { mode: 'fast', target: null }, null]) {
+      expect(await call(Channels.changeScreenSync, bad)).toMatchObject({ ok: false, error: { code: 'invalid_args' } })
+    }
+    expect(screenSync.update).toHaveBeenCalledOnce()
+  })
+
+  it('ends with a power-off that worked, not with power-on or a failed one', async () => {
+    const ok = setup()
+    await ok.call(Channels.setPower, { strip: ADDR }, true)
+    expect(ok.screenSync.onPowerOff).not.toHaveBeenCalled()
+    await ok.call(Channels.setPower, { strip: ADDR }, false)
+    expect(ok.screenSync.onPowerOff).toHaveBeenCalledWith({ strip: ADDR })
+    const failing = setup(async () => Promise.reject(new ServiceError('not_connected', 'x')))
+    await failing.call(Channels.setPower, { strip: ADDR }, false)
+    expect(failing.screenSync.onPowerOff).not.toHaveBeenCalled()
+  })
+
+  it('refuses a foreign sender', async () => {
+    const { handlers, screenSync } = setup()
+    await handlers.get(Channels.setScreenSync)!({ untrusted: true }, { strip: ADDR })
+    expect(screenSync.start).not.toHaveBeenCalled()
   })
 })

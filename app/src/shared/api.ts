@@ -1,5 +1,6 @@
 import type { AppearanceInfo, AppearancePatch } from './appearance'
 import type { ErrorInfo, LedState, ScanResult, Target } from './protocol'
+import type { ScreenSyncInfo, ScreenSyncPatch, SyncTarget } from './screenSync'
 import type { StripsOp, StripsSettings } from './strips'
 
 /**
@@ -70,6 +71,13 @@ export interface LedApi {
   setAppearance(patch: AppearancePatch): Promise<AppearanceInfo>
   /** The theme or accent changed (in a window, or the Windows accent). */
   onAppearance(listener: (info: AppearanceInfo) => void): () => void
+  getScreenSync(): Promise<ScreenSyncInfo>
+  /** Make a strip or group follow the color of the screen; null switches it off. */
+  setScreenSync(target: SyncTarget | null): Promise<ScreenSyncInfo>
+  /** Change the mode, the monitor or the warmth; remembered, and applied to a running sync. */
+  changeScreenSync(patch: ScreenSyncPatch): Promise<ScreenSyncInfo>
+  /** Screen color was switched, ended by itself, or its settings or the monitors changed. */
+  onScreenSync(listener: (info: ScreenSyncInfo) => void): () => void
   /** Whether Windows starts the app at sign-in. */
   getAutostart(): Promise<boolean>
   setAutostart(enabled: boolean): Promise<boolean>
@@ -108,6 +116,10 @@ export const Channels = {
   getAppearance: 'app:get-appearance',
   setAppearance: 'app:set-appearance',
   appearance: 'app:appearance',
+  getScreenSync: 'led:get-screen-sync',
+  setScreenSync: 'led:set-screen-sync',
+  changeScreenSync: 'led:change-screen-sync',
+  screenSync: 'led:screen-sync',
   getAutostart: 'app:get-autostart',
   setAutostart: 'app:set-autostart',
   showMainWindow: 'app:show-main-window',

@@ -11,11 +11,13 @@ interface Props {
   view: TabView
   strips: StripsSettings
   serviceReady: boolean
+  /** The whole group follows the screen. */
+  followsScreen: boolean
   onError(error: unknown): void
 }
 
 /** The strips of a joined group, each expandable to its own color and brightness. */
-export function GroupMembers({ view, strips, serviceReady, onError }: Props) {
+export function GroupMembers({ view, strips, serviceReady, followsScreen, onError }: Props) {
   const { t } = useI18n()
   const [open, setOpen] = useState<string | null>(null)
 
@@ -53,7 +55,14 @@ export function GroupMembers({ view, strips, serviceReady, onError }: Props) {
                     compact
                     onError={onError}
                   />
-                  <ColorControl target={{ strip: m.address }} color={m.color} disabled={disabled} compact onError={onError} />
+                  <ColorControl
+                    target={{ strip: m.address }}
+                    color={m.color}
+                    disabled={disabled}
+                    followsScreen={followsScreen}
+                    compact
+                    onError={onError}
+                  />
                 </div>
               )}
             </li>

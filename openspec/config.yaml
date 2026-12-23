@@ -39,11 +39,11 @@ context: |
     draft release with LED-Strip-Setup-X.Y.Z.exe that the author publishes.
     A manual run is a dry run. Flow: version bump PR -> merge -> push tag.
   - Released: 0.2.2 (2026-12-16) is the latest.
-  - Screen-color sync for video/games: part 1 is done, a color stream in
-    the service (stream_start / stream_color / stream_stop, 30 colors per
-    second; the strip itself follows 60). Next is part 2: capture with
-    Electron desktopCapturer (a whole monitor), color math and UI; a smooth
-    mode for video first, then a faster one for games.
+  - Screen color (sync for video/games): a color stream in the service
+    (stream_start / stream_color / stream_stop, at most 30 colors per
+    second), fed by the app: a hidden window captures a whole monitor
+    (getDisplayMedia), pure color math in app/src/shared/screenColor.ts,
+    ScreenSync in the main process. Modes: smooth (video), fast (game).
   - Later phases: after all planned features: rewrite the
     desktop app from Electron to Tauri (Rust + WebView2) for a much smaller
     app; keep the React renderer, rewrite the main process in Rust.

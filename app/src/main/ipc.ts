@@ -17,6 +17,7 @@ import {
 import type { IpcResult } from '@shared/ipcResult'
 import { randomUUID } from 'node:crypto'
 import type { ErrorCode, LedState, ScanResult, Target } from '@shared/protocol'
+import { isSyncMode, isWarmth, type ScreenSyncInfo, type ScreenSyncPatch, type SyncTarget } from '@shared/screenSync'
 import {
   applyStripsOp,
   MAC_RE,
@@ -26,6 +27,7 @@ import {
   type StripsSettings,
 } from '@shared/strips'
 import { resolveLanguage } from './language'
+import type { ScreenSync } from './screenSync'
 import { ServiceError } from './serviceClient'
 import type { SettingsStore } from './settings'
 import type { Supervisor } from './supervisor'
@@ -130,6 +132,30 @@ export function parseAppearancePatch(value: unknown): AppearancePatch {
   return patch
 }
 
+/** `{mode?, displayId?, warmth?}` with at least one valid field and nothing else. */
+export function parseScreenSyncPatch(value: unknown): ScreenSyncPatch {
+  const v = (typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {}) as Record<string, unknown>
+  const keys = Object.keys(v)
+  check(
+    keys.length > 0 && keys.every((k) => k === 'mode' || k === 'displayId' || k === 'warmth'),
+    'patch must have mode, displayId and/or warmth',
+  )
+  const patch: ScreenSyncPatch = {}
+  if ('mode' in v) {
+    if (!isSyncMode(v.mode)) throw new InvalidArgs('mode must be smooth or fast')
+    patch.mode = v.mode
+  }
+  if ('displayId' in v) {
+    if (typeof v.displayId !== 'string' || !v.displayId) throw new InvalidArgs('displayId must be a string')
+    patch.displayId = v.displayId
+  }
+  if ('warmth' in v) {
+    if (!isWarmth(v.warmth)) throw new InvalidArgs('warmth must be an integer 0-100')
+    patch.warmth = v.warmth
+  }
+  return patch
+}
+
 export interface IpcDeps {
   /**
    * Whether a call comes from the app's own page (the Electron event's
@@ -137,6 +163,7 @@ export interface IpcDeps {
    */
   trustedSender(event: unknown): boolean
   supervisor: Supervisor
+  screenSync: Pick<ScreenSync, 'info' | 'start' | 'stop' | 'update' | 'onPowerOff'>
   settings: SettingsStore
   /** The Windows display-language list, read on every call. */
   systemLanguages?: () => readonly string[]
@@ -157,6 +184,7 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
   const {
     trustedSender,
     supervisor,
+    screenSync,
     settings,
     systemLanguages = () => [],
     systemAccent = () => null,
@@ -174,10 +202,25 @@ export function registerIpc(ipc: IpcMainLike, deps: IpcDeps): void {
   on(Channels.getState, (): LedState | null => supervisor.state)
   on(Channels.getServiceStatus, (): ServiceStatus => supervisor.status)
 
-  on(Channels.setPower, (target: unknown, on: unknown) => {
+  on(Channels.setPower, async (target: unknown, on: unknown) => {
     const t = parseTarget(target, true)
     check(typeof on === 'boolean', 'on must be true or false')
-    return supervisor.request('power', { on: on as boolean, target: t })
+    const state = await supervisor.request('power', { on: on as boolean, target: t })
+    if (!on) screenSync.onPowerOff(t)
+    return state
+  })
+
+  on(Channels.getScreenSync, (): ScreenSyncInfo => screenSync.info)
+
+  on(Channels.setScreenSync, async (target: unknown): Promise<ScreenSyncInfo> => {
+    if (target === null) screenSync.stop()
+    else await screenSync.start(parseTarget(target) as SyncTarget)
+    return screenSync.info
+  })
+
+  on(Channels.changeScreenSync, (patch: unknown): ScreenSyncInfo => {
+    screenSync.update(parseScreenSyncPatch(patch))
+    return screenSync.info
   })
 
   on(Channels.setColor, (target: unknown, r: unknown, g: unknown, b: unknown) => {

@@ -20,7 +20,7 @@ export function Popup() {
 }
 
 function PopupPanel() {
-  const { t, state, views, toasts, onError, serviceReady, statusOf } = useControls()
+  const { t, state, screenSync, views, toasts, onError, serviceReady, statusOf } = useControls()
 
   // Escape hides the panel (see LedApi.hidePopup for why not window.close()).
   useEffect(() => {
@@ -43,6 +43,7 @@ function PopupPanel() {
             nightLightActive={state?.night_light.active ?? null}
             controlsEnabled={status.controlsEnabled}
             serviceReady={serviceReady}
+            screenSync={screenSync}
             order="popup"
             onError={onError}
           />
@@ -50,7 +51,7 @@ function PopupPanel() {
       ) : (
         <>
           {!serviceReady && <StatusHeader status={status} />}
-          <PopupTabList views={views} serviceReady={serviceReady} statusOf={statusOf} onError={onError} />
+          <PopupTabList views={views} serviceReady={serviceReady} screenSync={screenSync} statusOf={statusOf} onError={onError} />
         </>
       )}
       <button type="button" className="button wide" onClick={() => void window.led.showMainWindow().catch(onError)}>

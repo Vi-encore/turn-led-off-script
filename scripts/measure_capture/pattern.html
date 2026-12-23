@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<title>measure_capture: test picture</title>
+<style>body { margin: 0; overflow: hidden; background: #222 } canvas { display: block }</style>
+<canvas></canvas>
+<script>
+  // Slowly moving soft color blobs: every frame differs, nothing flashes.
+  const c = document.querySelector('canvas'), x = c.getContext('2d')
+  const fit = () => { c.width = innerWidth; c.height = innerHeight }
+  fit(); addEventListener('resize', fit)
+  function draw(t) {
+    x.fillStyle = '#222'; x.fillRect(0, 0, c.width, c.height)
+    for (let i = 0; i < 6; i++) {
+      const px = c.width * (0.5 + 0.4 * Math.sin(t / 2100 + i * 1.7)), py = c.height * (0.5 + 0.4 * Math.cos(t / 2700 + i * 2.3))
+      const r = c.height / 2.5, g = x.createRadialGradient(px, py, 0, px, py, r)
+      const hue = (t / 60 + i * 60) % 360
+      g.addColorStop(0, `hsl(${hue} 80% 50%)`); g.addColorStop(1, `hsl(${hue} 80% 50% / 0)`)
+      x.fillStyle = g; x.fillRect(0, 0, c.width, c.height)
+    }
+    requestAnimationFrame(draw)
+  }
+  requestAnimationFrame(draw)
+</script>

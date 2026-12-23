@@ -8,6 +8,7 @@ import {
   type ThemeSetting,
 } from '@shared/appearance'
 import { LANGUAGE_SETTINGS, type LanguageSetting } from '@shared/api'
+import { DEFAULT_SCREEN_SYNC, isSyncMode, isWarmth, type ScreenSyncSettings } from '@shared/screenSync'
 import { MAC_RE, MAX_NAME_LENGTH, type GroupSetting, type StripSetting, type StripsSettings } from '@shared/strips'
 
 export interface AppSettings extends StripsSettings {
@@ -17,6 +18,8 @@ export interface AppSettings extends StripsSettings {
   theme: ThemeSetting
   /** Accent color: `system` follows the Windows accent, otherwise `#rrggbb`. */
   accent: AccentSetting
+  /** Mode, monitor and warmth of the screen color. */
+  screenSync: ScreenSyncSettings
   /** The "still running in the tray" notification was shown once already. */
   trayHintShown: boolean
 }
@@ -27,6 +30,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: 'auto',
   theme: 'system',
   accent: DEFAULT_ACCENT,
+  screenSync: DEFAULT_SCREEN_SYNC,
   trayHintShown: false,
 }
 
@@ -72,6 +76,15 @@ function sanitizeStrips(raw: unknown, groups: GroupSetting[]): StripSetting[] {
   return strips
 }
 
+function sanitizeScreenSync(raw: unknown): ScreenSyncSettings {
+  const v = asRecord(raw)
+  return {
+    mode: isSyncMode(v.mode) ? v.mode : DEFAULT_SCREEN_SYNC.mode,
+    displayId: typeof v.displayId === 'string' && v.displayId ? v.displayId : null,
+    warmth: isWarmth(v.warmth) ? v.warmth : DEFAULT_SCREEN_SYNC.warmth,
+  }
+}
+
 /** Keep only valid fields; anything broken falls back to the default or is dropped. */
 function sanitize(raw: unknown): AppSettings {
   const v = asRecord(raw)
@@ -84,6 +97,7 @@ function sanitize(raw: unknown): AppSettings {
       : DEFAULT_SETTINGS.language,
     theme: isThemeSetting(v.theme) ? v.theme : DEFAULT_SETTINGS.theme,
     accent: parseAccentSetting(v.accent) ?? DEFAULT_SETTINGS.accent,
+    screenSync: sanitizeScreenSync(v.screenSync),
     trayHintShown: v.trayHintShown === true,
   }
 }

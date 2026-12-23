@@ -16,5 +16,5 @@ export function sampleStrip(overrides: Partial<StripState> = {}): StripState {
 
 /** One connected strip that is on, no groups. */
 export function sampleState(overrides: Partial<LedState> = {}): LedState {
-  return { strips: [sampleStrip()], groups: [], night_light: { active: false }, ...overrides }
+  return { strips: [sampleStrip()], groups: [], night_light: { active: false }, stream: null, ...overrides }
 }

@@ -24,12 +24,39 @@ const two = (a: Partial<StripState>, b: Partial<StripState>) =>
   sampleState({ strips: [sampleStrip(a), sampleStrip({ address: SHELF, ...b })] })
 
 function actions(): TrayActions & Record<string, ReturnType<typeof vi.fn>> {
-  return { openWindow: vi.fn(), setPower: vi.fn(), setNightLight: vi.fn(), setAutostart: vi.fn(), quit: vi.fn() }
+  return { openWindow: vi.fn(), setPower: vi.fn(), setNightLight: vi.fn(), setScreenColor: vi.fn(), setAutostart: vi.fn(), quit: vi.fn() }
 }
 
 function click(item: { click?: unknown }) {
   ;(item.click as () => void)()
 }
+
+describe('screen color in the tray', () => {
+  const TARGET = { strip: SAMPLE_ADDRESS }
+  const item = (view: ReturnType<typeof trayView>, a = actions()) =>
+    buildTrayMenu(TRAY_TEXT.en, view, a).find((i) => i.label === 'Screen color')
+
+  it('is a checkbox for a single tab that flips it', () => {
+    const a = actions()
+    click(item(trayView(ready, one(), oneStrip, false), a)!)
+    expect(a.setScreenColor).toHaveBeenCalledWith(true)
+    const on = item(trayView(ready, one(), oneStrip, false, TARGET), a)!
+    expect(on.checked).toBe(true)
+    click(on)
+    expect(a.setScreenColor).toHaveBeenLastCalledWith(false)
+  })
+
+  it('is disabled without a connection, unless it is on, and absent with several tabs', () => {
+    const gone = one({ connection: 'disconnected' })
+    expect(item(trayView(ready, gone, oneStrip, false))!.enabled).toBe(false)
+    expect(item(trayView(ready, gone, oneStrip, false, TARGET))!.enabled).toBe(true)
+    expect(item(trayView(ready, two({}, {}), twoStrips, false))).toBeUndefined()
+  })
+
+  it('is named in the tooltip', () => {
+    expect(trayTooltip(TRAY_TEXT.en, ready, one(), oneStrip, TARGET)).toBe('LED Strip — strip is on, follows the screen color')
+  })
+})
 
 describe('buildTrayMenu', () => {
   it('lists the items in order, in the given language, with Night Light for a single tab', () => {
@@ -38,6 +65,7 @@ describe('buildTrayMenu', () => {
       'Відкрити вікно',
       'separator',
       'Вимкнути стрічку',
+      'Колір екрана',
       'Синхронізація з нічником',
       'separator',
       'Запускати з Windows',
@@ -75,10 +103,10 @@ describe('buildTrayMenu', () => {
   it('checkboxes show and flip Night Light and autostart', () => {
     const a = actions()
     const menu = buildTrayMenu(TRAY_TEXT.en, trayView(ready, one(), oneStrip, false), a)
-    expect(menu[3]).toMatchObject({ type: 'checkbox', checked: true, enabled: true })
-    expect(menu[5]).toMatchObject({ type: 'checkbox', checked: false })
-    click(menu[3])
-    click(menu[5])
+    expect(menu[4]).toMatchObject({ type: 'checkbox', checked: true, enabled: true })
+    expect(menu[6]).toMatchObject({ type: 'checkbox', checked: false })
+    click(menu[4])
+    click(menu[6])
     expect(a.setNightLight).toHaveBeenCalledWith(false)
     expect(a.setAutostart).toHaveBeenCalledWith(true)
   })
@@ -87,9 +115,9 @@ describe('buildTrayMenu', () => {
     const a = actions()
     const menu = buildTrayMenu(TRAY_TEXT.en, trayView({ kind: 'starting' }, null, oneStrip, false), a)
     expect(menu[2].enabled).toBe(false)
-    expect(menu[3].enabled).toBe(false)
+    expect(menu[4].enabled).toBe(false)
     click(menu[0])
-    click(menu[6])
+    click(menu[7])
     expect(a.openWindow).toHaveBeenCalled()
     expect(a.quit).toHaveBeenCalled()
   })

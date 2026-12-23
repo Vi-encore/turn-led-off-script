@@ -4,6 +4,7 @@ import type { IpcResult } from '@shared/ipcResult'
 import type { LanguageInfo } from '@shared/api'
 import type { AppearanceInfo } from '@shared/appearance'
 import type { LedState } from '@shared/protocol'
+import type { ScreenSyncInfo } from '@shared/screenSync'
 import type { StripsSettings } from '@shared/strips'
 
 /**
@@ -49,6 +50,10 @@ const led: LedApi = {
   getAppearance: () => invoke(Channels.getAppearance),
   setAppearance: (patch) => invoke(Channels.setAppearance, patch),
   onAppearance: (listener) => subscribe<AppearanceInfo>(Channels.appearance, listener),
+  getScreenSync: () => invoke(Channels.getScreenSync),
+  setScreenSync: (target) => invoke(Channels.setScreenSync, target),
+  changeScreenSync: (patch) => invoke(Channels.changeScreenSync, patch),
+  onScreenSync: (listener) => subscribe<ScreenSyncInfo>(Channels.screenSync, listener),
   getAutostart: () => invoke(Channels.getAutostart),
   setAutostart: (enabled) => invoke(Channels.setAutostart, enabled),
   showMainWindow: () => invoke(Channels.showMainWindow),

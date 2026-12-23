@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ScreenSyncInfo } from '@shared/screenSync'
 import { useI18n } from '../i18n/I18nProvider'
 import { toHex, toObject } from '../lib/color'
 import { connectionTone } from '../lib/status'
@@ -7,19 +8,22 @@ import type { useControls } from '../lib/useControls'
 import { BrightnessControl } from './BrightnessControl'
 import { ColorControl } from './ColorControl'
 import { PowerSwitch } from './PowerToggle'
+import { followsScreen, ScreenSyncCard } from './ScreenSyncCard'
 
 /**
  * The tray panel with several tabs: one row per tab with its power switch;
- * a row expands to its brightness and color.
+ * a row expands to its brightness, color and screen color.
  */
 export function PopupTabList({
   views,
   serviceReady,
+  screenSync,
   statusOf,
   onError,
 }: {
   views: TabView[]
   serviceReady: boolean
+  screenSync: ScreenSyncInfo | null
   statusOf: ReturnType<typeof useControls>['statusOf']
   onError(e: unknown): void
 }) {
@@ -60,7 +64,16 @@ export function PopupTabList({
                   compact
                   onError={onError}
                 />
-                <ColorControl target={v.target} color={v.color} mixed={v.mixedColor} disabled={disabled} compact onError={onError} />
+                <ColorControl
+                  target={v.target}
+                  color={v.color}
+                  mixed={v.mixedColor}
+                  disabled={disabled}
+                  followsScreen={followsScreen(screenSync, v)}
+                  compact
+                  onError={onError}
+                />
+                <ScreenSyncCard view={v} info={screenSync} controlsEnabled={!disabled} compact onError={onError} />
               </div>
             )}
           </li>

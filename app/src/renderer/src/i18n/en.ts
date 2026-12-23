@@ -50,6 +50,18 @@ export const en: Messages = {
     title: 'Sync with Night light',
     now: (active) => `Night light now: ${active === null ? '—' : active ? 'on' : 'off'}`,
   },
+  screenSync: {
+    title: 'Screen color',
+    hint: 'The strip follows the color of what is on the screen',
+    mode: 'Mode',
+    modes: { smooth: 'Video', fast: 'Game' },
+    monitor: 'Monitor',
+    warmth: 'White tone',
+    cooler: 'cooler',
+    warmer: 'warmer',
+    colorNote: 'The screen sets the color now. The strip’s own color returns when you switch “Screen color” off.',
+    failed: 'The screen could not be captured. Try switching it on again.',
+  },
   strips: {
     title: 'My strips',
     empty: 'No strips yet.',
