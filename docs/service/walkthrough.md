@@ -88,7 +88,17 @@ Power, color and brightness need a `target`: `{"strip": "<address>"}`, `{"group"
 {"id": 4, "cmd": "identify", "params": {"address": "A1:B2:C3:D4:E5:F6"}}   // blink three times
 ```
 
-The `state` (in events and in every response) lists every strip with its connection, power, color, brightness and group, every group with `joined`, its members, how many are connected, its power (`on`/`off`/`partial`) and its color and brightness (`mixed` when the members differ), and `night_light.active`. The service computes the group summary, so the window and the tray do not repeat that logic.
+The `state` (in events and in every response) lists every strip with its connection, power, color, brightness and group, every group with `joined`, its members, how many are connected, its power (`on`/`off`/`partial`) and its color and brightness (`mixed` when the members differ), and `night_light.active`. The service computes the group summary, so the window and the tray do not repeat that logic. `stream` is the target of the running color stream, or `null`.
+
+A color stream (section 6) has three commands:
+
+```jsonc
+{"id": 5, "cmd": "stream_start", "params": {"target": {"group": "desk"}}}   // answers with the state
+{"id": 6, "cmd": "stream_color", "params": {"r": 10, "g": 20, "b": 30}}     // up to 30 per second are shown; answers null at once
+{"id": 7, "cmd": "stream_stop"}                                             // answers with the state
+```
+
+`stream_color` without a running stream fails with `no_stream`. The service can end a stream on its own (sleep, a split group), and the client learns it from `stream: null` in a `state` event. The version is still 2, because no existing message changed.
 
 ### Why stdin/stdout and not an HTTP server?
 
@@ -193,6 +203,41 @@ There is one `LedConnection` per strip, each with its own two tasks, so a strip 
 
 **Blinking.** `identify()` turns a connected strip off and on three times (on and off if it was off) and ends in the state it had. A strip that is not configured yet, from the "add strip" scan, is blinked by `blink_unconfigured()`, which connects only for the blink (taking a turn of the same lock) and disconnects, so a neighbor's strip is left alone.
 
+### 4.6 How fast the strip really is
+
+`scripts/measure_stream.py` answers this on the real strip. The controller acknowledges nothing, so the script shows every color in a window at the moment it is sent, and a phone video of the window and the strip shows how far the strip is behind.
+
+Measured on 2026-12-23 (connection interval 15 ms, 60 fps video read frame by frame, 6 seconds per rate), once without Bluetooth audio and once with a video playing through Bluetooth headphones. The lag is the strip compared with the *monitor*; a negative number means the strip changed first. One video frame is 17 ms, so smaller differences are not visible.
+
+| Colors per second | Without audio: red/blue switches | last switch | With headphones: red/blue switches | last switch | Missed switches |
+| --- | --- | --- | --- | --- | --- |
+| 10 | -17 to 0 ms | -17 ms | -17 to 0 ms | 0 ms | 0 |
+| 20 | -17 to 0 ms | -17 ms | -17 to 0 ms | -17 ms | 0 |
+| 30 | -17 to 17 ms | -17 ms | -17 to 17 ms | 0 ms | 0 |
+| 40 | -17 to 0 ms | 0 ms | -17 to 0 ms | 0 ms | 0 |
+| 60 | -33 to -17 ms | 0 ms | -17 to 17 ms | 17 ms | 0 |
+
+- The strip keeps up at every rate: the lag does not grow, so nothing queues up.
+- Audio on the same adapter makes a visible difference only at 60 per second, and there only one or two frames.
+- Without audio, the first switch of every run, after 3 seconds without commands, was 67 ms late at all rates. In the second measurement it was not (34 ms at most). The cause is not known; it does not add up.
+- The video cannot show whether single in-between shades were dropped, only that the switches were not. The fades looked smooth to the eye.
+
+**The timer is the slower part.** `asyncio.sleep` on Windows is only accurate to about 16 ms: a 50 ms pause takes about 62 ms, and a 33 ms pause about 46 ms, which would give 22 colors per second instead of 30. `time.sleep` uses a high-resolution timer, so the script sleeps in a thread instead.
+
+### 4.7 Streamed colors
+
+During a color stream the writer has a fourth thing to send: `_stream_color`, the latest color from the screen. It is not a fourth kind in `_pending`, because it behaves differently:
+
+- **Nobody waits for it.** There is no future; by the time an answer came, the color would be outdated.
+- **It leaves no trace.** It does not go into `state.json`, the log or a `state` event. At 30 colors per second each of these would be a constant load, and the remembered color would be lost.
+- **Only while the strip is on.** Otherwise a stream could disturb a strip the user has just turned off.
+
+Power still goes first. Color and brightness commands take turns with the stream: with a plain priority order, dragging the brightness slider would freeze the stream, because there is always a newer brightness waiting.
+
+After a streamed color the writer waits only until 1/30 s has passed since that write started, with `time.sleep` in a thread (see 4.6 for why not `asyncio.sleep`). After a reconnect the latest color is sent again, because the strip may have lost it.
+
+While `streaming` is on, `set_color` only updates the memory (and drops an older color still in the queue, which would overwrite it), and a power-on is followed by the latest streamed color instead of the remembered one.
+
 ---
 
 ## 5. `state_store.py`: remembering color and brightness
@@ -236,6 +281,26 @@ The Service is glue. It owns the components, turns request lines into method cal
 **Commands for a group.** `_each` runs the command on every target strip at once. It succeeds if at least one strip did it (the state shows which ones did) and fails with the first error only if all of them failed, so one unplugged strip does not make the whole group look broken.
 
 **Finishing a shutdown power-off.** During PC shutdown, Electron may close the service's stdin while the power-off is still running. `close()` waits for that in-flight power-off (up to 4 s) before disconnecting.
+
+### `stream.py`: borrowing strips for a color stream
+
+Screen-color sync takes a strip over for a while and must give it back exactly as the user would expect. `ColorStream` is that loan: which strips are in it, and the power state each returns to.
+
+**Why a session and not a "do not remember" flag on `set_color`?** With a flag, the app would have to restore the strip, and an app that crashed could not. With a session, the service knows when the loan ends, whoever ends it: `stream_stop`, a new stream, sleep, shutdown, a changed configuration, or the app closing (`close()` waits up to 1 s for the strips to get their color back).
+
+**What power state?** The one from before the stream, updated by what happens meanwhile: a power command, or Night Light for strips that have it checked. Setting the power from the current Night Light state would be simpler, but would turn off a strip you switched on by hand during the day. If the power was unknown, the strip stays on.
+
+**Only colors, no brightness.** The client dims a dark scene by scaling R, G and B. That is one write per color, your brightness stays the upper limit, and there is nothing more to restore.
+
+**A new configuration while streaming.** Strips that leave the target get their color back *before* the configuration is applied, because applying it may disconnect them. That takes a moment, so `_apply_config` holds a lock: otherwise a later `configure` could overtake an earlier one and then be overwritten by it.
+
+Starting and stopping a stream take the same lock, so a stream never starts with strips that are just leaving its target, and a stop never overtakes the start sent before it. A client should wait for the answer to `stream_start` before it sends colors.
+
+**A strip in the middle of something.** The state to return to is not simply "the last power we wrote". A command may still be queued (after waking, a "power on" can wait two minutes for Bluetooth), or the strip may be blinking for "identify", dark at that moment. `settled_power` answers "how will this strip end up?" for both, and a stream that starts or ends stops the blinking.
+
+**Shutdown and sleep.** Strips that are about to be turned off get only "power off", with no color before it: every write counts in the short time Windows leaves. Strips that stay on get their color back, and the handler waits for that write (up to 1 s), because Windows goes on as soon as it returns.
+
+**Cancelled commands.** When the wait for a power command is cut short, the command normally stays queued: an "off" for sleep that found no connection must still turn the strip off after waking. The one exception is the stream's own "power on" for a strip that was not connected; it is withdrawn when the stream ends (`withdraw_if_cancelled`), or the strip would light up later for no reason.
 
 ### `strips.py`: the registry
 
@@ -335,11 +400,12 @@ Task Scheduler's shutdown trigger fires on an event-log entry written during ste
 | --- | --- |
 | `test_bledom.py` | exact bytes and validation |
 | `test_protocol.py` | parsing, error cases, no interleaved lines under 8 threads |
-| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence, release, connect lock, blinking, wake cancelling an attempt from before sleep, link tuning and its log |
+| `test_led.py` | backoff, reconnect after unplug, rate limit, last value wins, priority, timeouts, persistence, release, connect lock, blinking, wake cancelling an attempt from before sleep, link tuning and its log, streamed colors: rate, order, no trace |
 | `test_direct_client.py` | direct connect and scan fallback, link parameters in ms, the fast-link request kept until disconnect, no WinRT device or Windows 10 |
 | `test_state_store.py` | per-strip memory, the first format, removed strips, corrupted files |
 | `test_strips.py` | configuration validation, applying only the difference, targets, effective flags, group summary |
 | `test_app.py` | every command and error code, configure and targets, Night Light per group, wake and the repeated power-on, shutdown |
+| `test_stream.py` | the color stream through the protocol: start, stop and the way back, commands and Night Light meanwhile, configuration changes, sleep, closing |
 | `test_night_light.py` | blob parsing, watcher reports only changes, a real registry read never raises |
 | `test_discovery.py` | strip flagging and sorting |
 

@@ -30,6 +30,7 @@ class ErrorCode:
     INVALID_PARAMS = "invalid_params"
     NOT_CONNECTED = "not_connected"
     NO_DEVICE = "no_device"
+    NO_STREAM = "no_stream"
     BLUETOOTH_UNAVAILABLE = "bluetooth_unavailable"
     INTERNAL = "internal_error"
 

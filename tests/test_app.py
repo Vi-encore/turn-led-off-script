@@ -69,7 +69,7 @@ class Env:
 
     def make(self, address, memory):
         fake = self.fakes.setdefault(address, FakeStrip(self.connect_results.get(address)))
-        return LedConnection(address, memory, client_factory=fake.factory, write_interval=0.0, min_delay=self.min_delay,
+        return LedConnection(address, memory, client_factory=fake.factory, write_interval=0.0, stream_interval=0.001, min_delay=self.min_delay,
                              max_delay=max(self.min_delay, 0.05), connect_timeout=0.3, startup_window=0, blink_interval=0.0)
 
     async def fake_blink(self, address):
@@ -83,8 +83,9 @@ class Env:
 
     async def call(self, cmd, **params):
         self._id += 1
-        await self.service.handle_line(json.dumps({"id": self._id, "cmd": cmd, "params": params}))
-        return self.writer.response(self._id)
+        request_id = self._id  # calls may overlap
+        await self.service.handle_line(json.dumps({"id": request_id, "cmd": cmd, "params": params}))
+        return self.writer.response(request_id)
 
     async def configure(self, strips, groups=(), wait=True):
         resp = await self.call("configure", strips=strips, groups=list(groups))

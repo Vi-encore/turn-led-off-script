@@ -159,6 +159,15 @@ class Strips:
     def members(self, group_id: str) -> list[LedConnection]:
         return [self._leds[a] for a, c in self._configs.items() if c.group == group_id]
 
+    def usable_after(self, target: dict, strips: list[StripConfig], groups: list[GroupConfig]) -> set[str]:
+        """Addresses a stream target would cover under a new configuration:
+        empty if it is gone, split, or has only released strips."""
+        if "strip" in target:
+            return {s.address for s in strips if s.address == target["strip"] and s.connected}
+        if not any(g.id == target["group"] and g.joined for g in groups):
+            return set()
+        return {s.address for s in strips if s.group == target["group"] and s.connected}
+
     def effective(self, address: str) -> tuple[bool, bool]:
         """(night_light, off_with_pc) for a strip, taken from its group if it has one."""
         config = self._configs[address]
