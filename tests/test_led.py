@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import statistics
 import time
 
 import pytest
@@ -518,7 +519,11 @@ async def test_stream_is_rate_limited_and_ends_with_the_latest_color(store):
     await wait_until(lambda: strip.data[-1] == bledom.color(*last))
     times = [t for t, _ in strip.writes]
     rate = (len(times) - 1) / (times[-1] - times[0])
-    assert 28 <= rate <= 30.5
+    assert rate <= 30.5
+    # Not a lower limit for the rate: every stall of a busy PC lowers it (a CI
+    # runner once gave 27.6). The usual pause ignores stalls, and still shows a
+    # sleep that is too coarse: asyncio.sleep would make it about 46 ms.
+    assert statistics.median(b - a for a, b in zip(times, times[1:])) < 0.040
     await led.stop()
 
 
