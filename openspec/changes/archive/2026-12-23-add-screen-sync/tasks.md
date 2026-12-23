@@ -28,7 +28,7 @@
 - [x] 5.1 Document the feature: `docs/app/walkthrough.md` (why a hidden window, why a separate preload, how the color is chosen), `README.md` (usage, protected video, borderless full screen), `CLAUDE.md` if the layout changed, and `openspec/config.yaml`. Verify: they match the shipped behavior.
 - [x] 5.2 Run all checks. Verify: pytest, `npm run typecheck`, `npm test` and `openspec validate add-screen-sync --strict` pass.
 - [x] 5.3 Build with `npm run dist` and run `win-unpacked` with scratch folders and a fake strip: the switch is disabled without a connection, no capture process exists while sync is off, and the author's startup task is unchanged. Verify: the results are listed in the PR.
-- [ ] 5.4 The author installs the build and tries it on the real strip: a film, a game, a paused picture, quick on and off, locking the session, switching the monitor off, sleep during a sync, quitting during a sync. Tune the numbers of both modes. Verify: the author confirms each point, and the final numbers are in design.md.
+- [ ] 5.4 The author installs the build and tries it on the real strip: a film, a game, a paused picture, quick on and off, locking the session, switching the monitor off, sleep during a sync, quitting during a sync. Tune the numbers of both modes. Verify: the author confirms each point, and the final numbers are in design.md. State on 2026-12-23: the author confirmed the colors in the smooth mode; the other points were not confirmed yet when the change was archived.
 
 ## Workflow follow-up
 
