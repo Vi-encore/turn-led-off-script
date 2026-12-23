@@ -150,7 +150,7 @@ File: [src/main/ipc.ts](../../app/src/main/ipc.ts).
 
 ### Preload
 
-File: [src/preload/index.ts](../../app/src/preload/index.ts).
+File: [src/preload/index.ts](../../app/src/preload/index.ts). The hidden capture page has [another one](#13-screen-color).
 
 `contextBridge.exposeInMainWorld('led', led)` copies the `led` object into the page as a frozen object. The page sees `window.led.setPower(true)` and nothing else: no `ipcRenderer`, no way to invoke other channels.
 
@@ -231,7 +231,7 @@ The icon is a light bulb with three looks (`iconLook`), computed over all strips
 
 ### The panel is the same page
 
-The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. With one tab it shows the quick controls; with several it lists the tabs as rows (name, status, color, power switch) that expand into brightness and color. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
+The panel is a second, frameless `BrowserWindow` that loads the same `index.html` with `?view=popup`. [main.tsx](../../app/src/renderer/src/main.tsx) renders `Popup` instead of `App`. With one tab it shows the quick controls; with several it lists the tabs as rows (name, status, color, power switch) that expand into brightness, color and screen color. Both use the same components and the shared [`useControls`](../../app/src/renderer/src/lib/useControls.ts) hook, and both receive the same `state` broadcasts, so moving a slider in the panel moves it in the main window too.
 
 - **Position** ([`popupPosition`](../../app/src/main/popupPosition.ts)): centered on the icon, against the taskbar side of the work area (the screen minus the taskbar), clamped inside it. Works for a taskbar at any edge and on a second monitor with negative coordinates.
 - **Created on the first click, then kept**: later clicks only move and show it, so it opens instantly.
@@ -240,7 +240,7 @@ The panel is a second, frameless `BrowserWindow` that loads the same `index.html
 
 ### Menu and texts
 
-[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView`. The power item acts on all strips (target `{all: true}`): "turn off" while any strip is on. The Night Light checkbox is there only while the window has a single tab, and sets that tab's checkbox; with several tabs it would be unclear which one it means. The tooltip counts lit strips and names the ones that cannot be reached, by name or "Strip N". The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
+[`buildTrayMenu`](../../app/src/main/trayMenu.ts) returns the menu as plain data from a `TrayView`. The power item acts on all strips (target `{all: true}`): "turn off" while any strip is on. The Night Light and screen color checkboxes are there only while the window has a single tab, and act on that tab; with several tabs it would be unclear which one it means. The tooltip counts lit strips and names the ones that cannot be reached, by name or "Strip N". The controller rebuilds the real menu only when that view or the language changes. The tray texts live in [trayText.ts](../../app/src/main/trayText.ts), a small typed dictionary in the main process, because the tray is not React. When the language changes, the main process broadcasts `app:language` to all windows (so an open panel switches too) and refreshes the tray.
 
 ### Close, quit, second launch
 
@@ -299,6 +299,7 @@ Run `npm test` in `app/`.
 | Tray icon, menu, panel position, autostart | `trayIcon.test.ts`, `trayMenu.test.ts`, `popupPosition.test.ts`, `autostart.test.ts` | Pure functions; the PNG test decodes the result with `zlib`; autostart uses a fake `app` and an in-memory fake `schtasks` |
 | IPC validation | `ipc.test.ts` | Fake `ipcMain`, fake supervisor |
 | Service program, identity | `serviceProcess.test.ts`, `identity.test.ts` | Packaged and development commands, the pinned folder and `--user-data-dir` |
+| Screen color | `screenSync.test.ts`, `src/shared/screenColor.test.ts`, `ScreenSync.test.tsx` | A fake service that answers when the test says so, a fake capture, plain arrays as pictures |
 | Real service | `serviceProcess.test.ts` | Starts `.venv` Python, and the built `dist/led-service/led-service.exe` if it exists, and configures a fake strip with its connection switched off, so no Bluetooth is touched; each is skipped when missing |
 | App icon | `appIcon.test.ts` | Reads the `.ico` directory, decodes every PNG, and checks the committed `resources/icon.ico` matches the drawing |
 | UI logic and components | `src/renderer/src/**/*.test.ts(x)` | jsdom + Testing Library, with a fake `window.led` ([testing/fakeLed.ts](../../app/src/renderer/src/testing/fakeLed.ts)) |
@@ -478,3 +479,54 @@ $env:REAL_STRIP_MAC = '<address>'
 Its tests (`tests/test_check_release.py`) use only `12:34:56:78:9A:BC`.
 
 **How long it takes.** A local `npm run dist` with warm caches takes about 30 s; on a fresh runner add the downloads of Electron and NSIS and the CI checks, a few minutes in all.
+
+## 13. Screen color
+
+The strip follows the color of a monitor. The path of one color:
+
+1. [capture.ts](../../app/src/renderer/src/capture.ts), in a hidden window: a small frame of the monitor, 64x36 pixels.
+2. [screenColor.ts](../../app/src/shared/screenColor.ts): one color from it, smoothed.
+3. [captureWindow.ts](../../app/src/main/captureWindow.ts) → [screenSync.ts](../../app/src/main/screenSync.ts) in the main process: at most one color on its way to the service.
+4. The service's color stream (`stream_color`), which writes to the strips; see the [service walkthrough](../service/walkthrough.md).
+
+### Why a hidden window
+
+Electron gives the picture of a monitor only to a page (`getDisplayMedia`), not to the main process. The window is created when screen color is switched on and destroyed when it ends, so its process does not exist the rest of the time.
+
+- **A preload of its own** ([preload/capture.ts](../../app/src/preload/capture.ts)): it can send a color and report a failure. It has no `window.led`, so this page cannot control strips. The main process listens on `webContents.ipc`, which hears only that window.
+- **The two preloads must not share code at run time.** A sandboxed preload cannot load a second file, and the bundler puts shared code into one. That is why the channel names are in [captureChannels.ts](../../app/src/shared/captureChannels.ts), not in `api.ts`.
+- **Only this window may capture:** `setDisplayMediaRequestHandler` answers with the chosen monitor when the request comes from its frame, and refuses otherwise.
+- **`backgroundThrottling: false` and `setInterval`:** Chromium slows down timers and frame callbacks in a hidden window; the first is switched off, the second are not used.
+
+### From a picture to a color
+
+A plain average of a film frame is nearly always grey-brown. So the hue comes from an average in which a pixel counts by how colorful it is, and the brightness from the plain average, with a lower limit: a black scene dims the strip but does not turn it off.
+
+The numbers of a monitor do not suit the strip as they are, so two corrections follow. A monitor's value 128 gives about a fifth of the light of 255, while the strip gives half: without the sRGB curve every pale color comes out paler. And equal red, green and blue look bluish on the strip, so `stripWhite` lowers green and blue. By how much differs from strip to strip, so the user sets it with the "White tone" slider. Vivid colors are also made purer, because light on a wall looks paler than the same color on the screen; nearly neutral ones are not, or a cool white would turn blue.
+
+Smoothing uses the time passed, not the number of frames, so uneven frames look the same. "Video" and "Game" are two rows of numbers in [`MODE_NUMBERS`](../../app/src/shared/screenSync.ts).
+
+A color equal to the last one is not sent, except once a second: the strip never confirms a color, so one may be lost.
+
+### Who decides that it is on
+
+`ScreenSync` holds the target, but the service has the last word. When its state no longer has our stream (sleep, a removed strip, a split group) or the service is gone, screen color goes off. Those cases need no code of their own.
+
+- **Late answers:** every start and stop gets a number, and an answer that belongs to an older number changes nothing. So a quick on and off stays off.
+- **Windows ends every capture when the session is locked** (tested on 2026-12-23), and may report the end before the lock. A capture that worked is therefore opened again after a second, up to five times, before it counts as a failure; the lock event ends screen color without an error message.
+
+### What capturing the screen costs
+
+Measured on 2026-12-23 with `scripts/measure_capture` before building the feature: Ryzen 7 7800X3D (16 threads), RTX 4070 Ti SUPER, a 2560x1440 monitor at 164 Hz, a 1280x720 moving test picture on it, frames of 320x180. Processor figures are shares of the whole processor and memory is the private working set, both as Task Manager shows them. The limits agreed beforehand were 3% and 5%.
+
+| | Smooth, 15 per second | Fast, 30 per second |
+| --- | --- | --- |
+| Processor | 0.7% | 1.2% |
+| Graphics card (3D engine) | about 4% | about 7% |
+| Memory while capturing | +88 MB | +91 MB |
+| Memory left after stopping | +30 MB | +32 MB |
+
+- On a still desktop the processor figure drops to 0.04%: Windows sends a frame only when the picture changes.
+- Nearly all of the processor time is in Electron's main process, which copies the frames. Reading 64x36 pixels takes about 0.2 ms.
+- `MediaStreamTrackProcessor` needs the same processor time (0.6% and 1.3%) and 15-25 MB more memory than drawing the video to a canvas, so the canvas is used.
+- Electron's own `cumulativeCPUUsage` sometimes went down between two calls. The script therefore takes processor time from Windows.

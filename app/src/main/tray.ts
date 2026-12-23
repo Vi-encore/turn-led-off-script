@@ -1,13 +1,14 @@
 import { BrowserWindow, Menu, nativeImage, nativeTheme, screen, Tray, type NativeImage } from 'electron'
 import type { ServiceStatus } from '@shared/api'
 import type { LedState, Rgb } from '@shared/protocol'
-import { popupPosition } from './popupPosition'
+import { popupPosition, popupSize } from './popupPosition'
 import { iconLook, iconPngs, sameLook, type IconLook } from './trayIcon'
 import { buildTrayMenu, trayTooltip, trayView, type TrayActions } from './trayMenu'
 import type { TrayText } from './trayText'
+import type { SyncTarget } from '@shared/screenSync'
 import type { StripsSettings } from '@shared/strips'
 
-export const POPUP_SIZE = { width: 320, height: 500 }
+export const POPUP_SIZE = { width: 320, height: 560 }
 
 /** A click that arrives this soon after the panel hid on blur is the click that blurred it. */
 const BLUR_CLICK_GUARD_MS = 300
@@ -17,6 +18,8 @@ export interface TrayDeps {
   status(): ServiceStatus
   state(): LedState | null
   autostart(): boolean
+  /** What follows the screen, or null. */
+  syncing(): SyncTarget | null
   /** Names for the tooltip, tabs for the menu. */
   strips(): StripsSettings
   actions: TrayActions
@@ -61,7 +64,7 @@ export class TrayController {
       this.tray.setImage(this.icon(look))
     }
 
-    const tooltip = trayTooltip(text, status, state, strips)
+    const tooltip = trayTooltip(text, status, state, strips, this.deps.syncing())
     if (tooltip !== this.tooltip) {
       this.tooltip = tooltip
       this.tray.setToolTip(tooltip)
@@ -69,7 +72,7 @@ export class TrayController {
 
     // Rebuild the menu only when something it shows changed, not on every
     // brightness event while a slider is dragged.
-    const view = trayView(status, state, strips, this.deps.autostart())
+    const view = trayView(status, state, strips, this.deps.autostart(), this.deps.syncing())
     const key = JSON.stringify([view, text.openWindow])
     if (key !== this.menuKey) {
       this.menuKey = key
@@ -121,8 +124,8 @@ export class TrayController {
     const trayBounds = this.tray.getBounds()
     const center = { x: trayBounds.x + trayBounds.width / 2, y: trayBounds.y + trayBounds.height / 2 }
     const { workArea } = screen.getDisplayNearestPoint(center)
-    const { x, y } = popupPosition(trayBounds, workArea, POPUP_SIZE)
-    popup.setBounds({ x, y, ...POPUP_SIZE })
+    const size = popupSize(workArea, POPUP_SIZE)
+    popup.setBounds({ ...popupPosition(trayBounds, workArea, size), ...size })
     popup.show()
     popup.focus()
   }

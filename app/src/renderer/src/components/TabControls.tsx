@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react'
+import type { ScreenSyncInfo } from '@shared/screenSync'
 import type { TabView } from '../lib/tabView'
 import { BrightnessControl } from './BrightnessControl'
 import { ColorControl } from './ColorControl'
 import { NightLightRow } from './NightLightRow'
 import { PowerToggle } from './PowerToggle'
+import { followsScreen, ScreenSyncCard } from './ScreenSyncCard'
 
 interface Props {
   /** The tab shown; null when there is no strip (the controls are disabled). */
@@ -13,6 +15,7 @@ interface Props {
   /** Power, color and brightness can be used (see describeStatus). */
   controlsEnabled: boolean
   serviceReady: boolean
+  screenSync: ScreenSyncInfo | null
   /**
    * `window`: color before brightness, as in the main window.
    * `popup`: brightness first, the control used most from the tray.
@@ -23,12 +26,19 @@ interface Props {
   onError(error: unknown): void
 }
 
-/** The controls of one tab: power, color, brightness and its Night Light checkbox. */
-export function TabControls({ view, nightLightActive, controlsEnabled, serviceReady, order, children, onError }: Props) {
+/** The controls of one tab: power, color, brightness, screen color and its Night Light checkbox. */
+export function TabControls({ view, nightLightActive, controlsEnabled, serviceReady, screenSync, order, children, onError }: Props) {
   const target = view?.target ?? null
   const disabled = !controlsEnabled
   const color = (
-    <ColorControl target={target} color={view?.color ?? null} mixed={view?.mixedColor} disabled={disabled} onError={onError} />
+    <ColorControl
+      target={target}
+      color={view?.color ?? null}
+      mixed={view?.mixedColor}
+      disabled={disabled}
+      followsScreen={followsScreen(screenSync, view)}
+      onError={onError}
+    />
   )
   const brightness = (
     <BrightnessControl
@@ -45,6 +55,7 @@ export function TabControls({ view, nightLightActive, controlsEnabled, serviceRe
       {order === 'window' ? color : brightness}
       {order === 'window' ? brightness : color}
       {children}
+      <ScreenSyncCard view={view} info={screenSync} controlsEnabled={controlsEnabled} settings={order === 'window'} onError={onError} />
       <NightLightRow
         active={nightLightActive}
         tab={view?.tab ?? null}

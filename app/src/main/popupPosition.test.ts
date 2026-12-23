@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { popupPosition } from './popupPosition'
+import { popupPosition, popupSize } from './popupPosition'
 
 const size = { width: 300, height: 400 }
 // 1920x1080 screen, 48 px taskbar
@@ -27,6 +27,15 @@ describe('popupPosition', () => {
   it('a second monitor with negative coordinates', () => {
     const work = { x: -1920, y: 0, width: 1920, height: 1032 }
     expect(popupPosition({ x: -200, y: 1040, width: 24, height: 32 }, work, size)).toEqual({ x: -338, y: 624 })
+  })
+
+  it('makes the panel lower on a small screen, fully inside the work area', () => {
+    // 1920x1080 at 200% scaling
+    const work = { x: 0, y: 0, width: 960, height: 492 }
+    const fitted = popupSize(work, { width: 300, height: 560 })
+    expect(fitted).toEqual({ width: 300, height: 476 })
+    expect(popupPosition({ x: 800, y: 500, width: 24, height: 32 }, work, fitted).y).toBe(8)
+    expect(popupSize(bottomWork, size)).toEqual(size)
   })
 
   it('empty tray bounds: bottom-right corner', () => {

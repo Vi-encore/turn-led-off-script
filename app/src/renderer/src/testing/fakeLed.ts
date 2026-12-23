@@ -2,6 +2,7 @@ import { vi } from 'vitest'
 import type { Language, LanguageInfo, LanguageSetting, LedApi, ServiceStatus } from '@shared/api'
 import { resolveAccent, type AppearanceInfo, type AppearancePatch } from '@shared/appearance'
 import type { LedState, StripState } from '@shared/protocol'
+import type { ScreenSyncInfo, ScreenSyncPatch, SyncTarget } from '@shared/screenSync'
 import { applyStripsOp, type StripSetting, type StripsOp, type StripsSettings } from '@shared/strips'
 
 export const SAMPLE_ADDRESS = '12:34:56:78:9A:BC'
@@ -20,7 +21,7 @@ export function sampleStrip(overrides: Partial<StripState> = {}): StripState {
 
 /** One strip, off, connected; `strip` changes that strip. */
 export function sampleState(strip: Partial<StripState> = {}, overrides: Partial<LedState> = {}): LedState {
-  return { strips: [sampleStrip(strip)], groups: [], night_light: { active: false }, ...overrides }
+  return { strips: [sampleStrip(strip)], groups: [], night_light: { active: false }, stream: null, ...overrides }
 }
 
 /** One strip with Night Light checked, as migrated from the first version. */
@@ -43,6 +44,12 @@ export function appearanceInfo(overrides: Partial<AppearanceInfo> = {}): Appeara
   return { ...info, resolvedAccent: overrides.resolvedAccent ?? resolveAccent(info.accent, info.systemAccent) }
 }
 
+/** Screen color off, one monitor. */
+export function screenSyncInfo(overrides: Partial<ScreenSyncInfo> = {}): ScreenSyncInfo {
+  const monitors = [{ id: '1', name: 'Main', width: 2560, height: 1440, primary: true }]
+  return { target: null, mode: 'smooth', warmth: 60, monitors, displayId: '1', captureFailed: false, ...overrides }
+}
+
 export function installFakeLed(
   initial: {
     status?: ServiceStatus
@@ -50,6 +57,7 @@ export function installFakeLed(
     strips?: StripsSettings
     language?: LanguageSetting
     appearance?: AppearanceInfo
+    screenSync?: ScreenSyncInfo
   } = {},
 ) {
   let strips = initial.strips ?? sampleStrips()
@@ -59,6 +67,13 @@ export function installFakeLed(
   const languageListeners = new Set<(i: LanguageInfo) => void>()
   const appearanceListeners = new Set<(i: AppearanceInfo) => void>()
   let appearance = initial.appearance ?? appearanceInfo()
+  const screenSyncListeners = new Set<(i: ScreenSyncInfo) => void>()
+  let screenSync = initial.screenSync ?? screenSyncInfo()
+  const emitScreenSync = (patch: Partial<ScreenSyncInfo>) => {
+    screenSync = { ...screenSync, ...patch }
+    screenSyncListeners.forEach((l) => l(screenSync))
+    return screenSync
+  }
   let autostart = false
   const led = {
     getState: vi.fn(async () => (initial.state === undefined ? sampleState() : initial.state)),
@@ -84,6 +99,10 @@ export function installFakeLed(
       return appearance
     }),
     onAppearance: (l: (i: AppearanceInfo) => void) => (appearanceListeners.add(l), () => appearanceListeners.delete(l)),
+    getScreenSync: vi.fn(async () => screenSync),
+    setScreenSync: vi.fn(async (target: SyncTarget | null) => emitScreenSync({ target })),
+    changeScreenSync: vi.fn(async (patch: ScreenSyncPatch) => emitScreenSync(patch)),
+    onScreenSync: (l: (i: ScreenSyncInfo) => void) => (screenSyncListeners.add(l), () => screenSyncListeners.delete(l)),
     getAutostart: vi.fn(async () => autostart),
     setAutostart: vi.fn(async (enabled: boolean) => (autostart = enabled)),
     showMainWindow: vi.fn(async () => {}),
@@ -97,6 +116,7 @@ export function installFakeLed(
     emitState: (s: LedState) => stateListeners.forEach((l) => l(s)),
     emitStatus: (s: ServiceStatus) => statusListeners.forEach((l) => l(s)),
     emitLanguage: (i: LanguageInfo) => languageListeners.forEach((l) => l(i)),
+    emitScreenSync,
     emitAppearance: (i: AppearanceInfo) => appearanceListeners.forEach((l) => l(i)),
     /** Windows' startup list changed outside the app. */
     setSystemAutostart: (enabled: boolean) => (autostart = enabled),

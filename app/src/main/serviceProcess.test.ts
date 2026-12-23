@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ServiceError } from './serviceClient'
 import { Supervisor } from './supervisor'
 import { packagedServicePath, resolvePython, resolveService, serviceArgs, spawnService, type ServiceCommand } from './serviceProcess'
 
@@ -84,9 +85,19 @@ async function startConfigureStop(service: ServiceCommand): Promise<void> {
       { address: '00:11:22:33:44:55', connection: 'released', power: null, color: null, brightness: null, group: null },
     ])
 
+    expect(state.stream).toBeNull()
+    // The stream commands exist and answer as ScreenSync expects.
+    await expect(supervisor.request('stream_color', { r: 1, g: 2, b: 3 })).rejects.toMatchObject({ code: 'no_stream' })
+    await expect(
+      supervisor.request('stream_start', { target: { strip: '00:11:22:33:44:55' } }),
+    ).rejects.toBeInstanceOf(ServiceError)
+    expect((await supervisor.request('stream_stop')).stream).toBeNull()
+
     await supervisor.stop()
     expect(exitedProcess!.exitCode).toBe(0)
   } finally {
+    // Also after a failure: no process stays, and it lets go of its folder.
+    await supervisor.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 }

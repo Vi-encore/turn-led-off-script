@@ -118,7 +118,7 @@ In development the app runs `.venv\Scripts\python.exe -m service` from the repo 
 
 | What | Where |
 | --- | --- |
-| App settings (strips, groups, their checkboxes, language, theme, accent color, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` (the first version's file is kept once as `settings.v1.json`) |
+| App settings (strips, groups, their checkboxes, language, theme, accent color, screen color mode, monitor and white tone, tray hint shown) | `%APPDATA%\led-strip-app\settings.json` (the first version's file is kept once as `settings.v1.json`) |
 | App log | `%LOCALAPPDATA%\LedStrip\logs\app.log` |
 | How and why it works | [docs/app/walkthrough.md](docs/app/walkthrough.md) |
 
@@ -134,10 +134,19 @@ In development the app runs `.venv\Scripts\python.exe -m service` from the repo 
 - **Connection switch:** switching a strip (or a group) off releases its Bluetooth connection, so the phone app can connect to it. Night Light and turning off with the PC do not act on it then. The switch is remembered across restarts.
 - Windows adapters hold only a handful of BLE connections at once (often 5–7, fewer with Bluetooth headphones); a strip that cannot connect shows "no connection" and keeps retrying.
 
+**Screen color.** The strip follows the color of what is on the screen, for films and games.
+- **Switch:** "Screen color" on a tab in the window, in the tray panel, and in the tray menu when there is a single tab. One strip or one joined group follows the screen at a time; switching it on for another one moves it there.
+- **Modes:** "Video" turns sudden changes into short fades; "Game" reacts faster. "White tone" makes the light cooler or warmer: open a white page and move it until the light behind the monitor looks white too. With several monitors you also pick which one to follow. These show while screen color is on, and are remembered.
+- Brightness works as usual and is the upper limit. The strip's own color, and whether it was on, come back when screen color is switched off. It wins over Night Light, whose changes apply afterwards.
+- It ends by itself when you turn the strip off, lock the PC (Windows stops every screen capture then), put it to sleep or restart the app, and does not come back by itself.
+- **Protected video** (such as Netflix in some browsers) reaches the app as a black picture, so the strip only glows dimly. Windows does this on purpose.
+- If a **game** in exclusive full screen gives no picture, switch it to borderless full screen.
+- The picture is only used to work out one color. It is never saved or sent.
+
 **Tray.** The app lives in the notification area:
 - The icon is a light bulb: filled when a strip is on (with its color, or white when lit strips have different colors), only the outline when all are off, a faded outline when no strip is connected. An amber dot means some strip cannot be reached; the tooltip names it.
-- Left click opens a small panel. With one strip (or one group): power, brightness, color and Night Light sync. With more: a row for each tab with its power switch, which opens to brightness and color. It hides when you click elsewhere or press Escape.
-- Right click opens a menu: open the window, turn all strips on/off, Night Light sync (only with a single tab), start with Windows, quit.
+- Left click opens a small panel. With one strip (or one group): power, brightness, color, screen color and Night Light sync. With more: a row for each tab with its power switch, which opens to brightness, color and screen color. It hides when you click elsewhere or press Escape.
+- Right click opens a menu: open the window, turn all strips on/off, screen color and Night Light sync (only with a single tab), start with Windows, quit.
 - The window's close button only hides the window; the service keeps running. Quit from the tray menu.
 
 **Start with Windows.** Off by default; turn it on with the switch in the window or in the tray menu. The app then starts right at sign-in, straight into the tray, without a window.
@@ -186,7 +195,8 @@ Run these with the strip's connection switched off in the app, or with the app c
 
 Run them as `.venv\Scripts\python scripts\<name>.py`.
 
+`scripts/measure_capture` does not touch the strip: it captures the monitor the way screen sync will and prints the processor, graphics card and memory use. Run it as `app\node_modules\.bin\electron scripts\measure_capture\main.js --mode=smooth --pattern` (the options are described at the top of the file).
+
 ## 🔮 Next
 
-- Screen-color sync for video and games.
 - After the planned features: move the desktop app from Electron to Tauri (Rust, Windows' built-in WebView2) to make it much smaller (~10 MB instead of ~335 MB installed). The React window would stay; the main process (tray, panel, autostart, service supervision) would be rewritten in Rust.

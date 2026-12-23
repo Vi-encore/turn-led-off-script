@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<title>measure_capture</title>
+<script>
+  // The page of the hidden window. main.js calls start() and stats().
+  const W = 64, H = 36
+  const canvas = new OffscreenCanvas(W, H)
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  let reads = 0, changed = 0, last = '', readMs = 0, color = null, ended = false
+
+  function readFrame(source) {
+    const t = performance.now()
+    ctx.drawImage(source, 0, 0, W, H)
+    const { data } = ctx.getImageData(0, 0, W, H)
+    let r = 0, g = 0, b = 0
+    for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2] }
+    readMs += performance.now() - t
+    reads++
+    const key = `${r},${g},${b}`
+    if (key !== last) changed++
+    last = key
+    color = [r, g, b].map((v) => Math.round(v / (W * H)))
+  }
+
+  // Errors cross to main.js only as text.
+  const start = (options) => open(options).catch((e) => Promise.reject(new Error(String(e))))
+
+  async function open({ fps, reader, width, height }) {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      audio: false,
+      video: { frameRate: { max: fps }, width: { max: width }, height: { max: height }, cursor: 'never' },
+    })
+    const track = stream.getVideoTracks()[0]
+    track.onended = () => (ended = true)
+    if (reader === 'processor') {
+      const frames = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader()
+      void (async () => {
+        for (;;) {
+          const { value, done } = await frames.read()
+          if (done) return
+          readFrame(value)
+          value.close() // the capturer stops when its few buffers are all held
+        }
+      })()
+    } else {
+      const video = document.createElement('video')
+      video.muted = true
+      video.srcObject = stream
+      await video.play()
+      setInterval(() => readFrame(video), 1000 / fps)
+    }
+    const s = track.getSettings()
+    return `${s.width}x${s.height} at up to ${s.frameRate}`
+  }
+
+  const stats = () => ({ at: performance.now(), reads, changed, readMs, color, ended })
+</script>

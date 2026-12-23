@@ -1,5 +1,6 @@
 import type { Language, RestartReason } from '@shared/api'
 import type { ThemeSetting } from '@shared/appearance'
+import type { SyncMode } from '@shared/screenSync'
 import type { Connection, ErrorCode } from '@shared/protocol'
 import type { AccentPreset } from '../lib/accent'
 
@@ -50,6 +51,21 @@ export interface Messages {
   nightLight: {
     title: string
     now(active: boolean | null): string
+  }
+  screenSync: {
+    title: string
+    hint: string
+    mode: string
+    modes: Record<SyncMode, string>
+    monitor: string
+    /** The slider that makes the strip's white warmer or cooler. */
+    warmth: string
+    cooler: string
+    warmer: string
+    /** Under the color of a strip that follows the screen, instead of the picker. */
+    colorNote: string
+    /** The screen could not be captured (any more). */
+    failed: string
   }
   strips: {
     title: string

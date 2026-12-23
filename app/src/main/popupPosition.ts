@@ -5,6 +5,11 @@ export interface Rect {
   height: number
 }
 
+/** The panel's size, lower on a small or strongly scaled screen; the page scrolls then. */
+export function popupSize(workArea: Rect, size: { width: number; height: number }, margin = 8): { width: number; height: number } {
+  return { width: size.width, height: Math.min(size.height, workArea.height - 2 * margin) }
+}
+
 /**
  * Where to put the tray panel: centered on the tray icon horizontally, at
  * the edge of the work area (the screen minus the taskbar) next to the icon,

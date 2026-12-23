@@ -14,8 +14,8 @@ See [README.md](README.md) for setup and usage. The project context and the plan
 | `service/` | Python service (`python -m service`) |
 | `tests/` | pytest tests for the service |
 | `app/src/main` | Electron main process: service supervisor, IPC, tray, autostart, settings. Tests sit next to the code (`*.test.ts`) |
-| `app/src/renderer` | React UI (uk + en) |
-| `app/src/shared` | Protocol and strip types shared by main and renderer |
+| `app/src/renderer` | React UI (uk + en), and `capture.html`: the hidden page that captures the screen for screen color |
+| `app/src/shared` | Protocol and strip types shared by main and renderer; the screen color math |
 | `packaging/` | PyInstaller entry and build script for `led-service.exe`; `check_release.py`, the privacy check before a release |
 | `app/resources/` | Installer icon and NSIS include |
 | `scripts/` | Hardware diagnostics |

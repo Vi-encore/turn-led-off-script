@@ -1,6 +1,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import type { ServiceStatus } from '@shared/api'
 import type { LedState } from '@shared/protocol'
+import type { SyncTarget } from '@shared/screenSync'
 import { computeTabs, stripName, tabFlags, type StripsSettings } from '@shared/strips'
 import type { TrayText } from './trayText'
 
@@ -17,6 +18,8 @@ export interface TrayView {
   several: boolean
   /** Night Light of the only tab; null when there are several tabs (set them in the window). */
   nightLight: boolean | null
+  /** Whether the only tab follows the screen; null when there are several tabs. */
+  screenColor: boolean | null
   autostart: boolean
 }
 
@@ -26,11 +29,19 @@ export interface TrayActions {
   setPower(on: boolean): void
   /** Night Light of the only tab. */
   setNightLight(enabled: boolean): void
+  /** Screen color of the only tab. */
+  setScreenColor(on: boolean): void
   setAutostart(enabled: boolean): void
   quit(): void
 }
 
-export function trayView(status: ServiceStatus, state: LedState | null, strips: StripsSettings, autostart: boolean): TrayView {
+export function trayView(
+  status: ServiceStatus,
+  state: LedState | null,
+  strips: StripsSettings,
+  autostart: boolean,
+  syncing: SyncTarget | null = null,
+): TrayView {
   const ready = status.kind === 'ready'
   const connected = ready ? (state?.strips ?? []).filter((s) => s.connection === 'connected') : []
   const tabs = computeTabs(strips)
@@ -40,6 +51,7 @@ export function trayView(status: ServiceStatus, state: LedState | null, strips: 
     anyOn: connected.some((s) => s.power === true),
     several: strips.strips.length > 1,
     nightLight: tabs.length === 1 ? (tabFlags(strips, tabs[0])?.nightLight ?? null) : null,
+    screenColor: tabs.length === 1 ? syncing !== null : null,
     autostart,
   }
 }
@@ -63,10 +75,23 @@ export function buildTrayMenu(t: TrayText, view: TrayView, actions: TrayActions)
             click: () => actions.setNightLight(!view.nightLight),
           },
         ]
+  const screenColor: MenuItemConstructorOptions[] =
+    view.screenColor === null
+      ? []
+      : [
+          {
+            label: t.screenColor,
+            type: 'checkbox',
+            checked: view.screenColor,
+            enabled: view.anyConnected || view.screenColor,
+            click: () => actions.setScreenColor(!view.screenColor),
+          },
+        ]
   return [
     { label: t.openWindow, click: () => actions.openWindow() },
     { type: 'separator' },
     { label: powerLabel, enabled: view.anyConnected, click: () => actions.setPower(!view.anyOn) },
+    ...screenColor,
     ...nightLight,
     { type: 'separator' },
     {
@@ -80,7 +105,13 @@ export function buildTrayMenu(t: TrayText, view: TrayView, actions: TrayActions)
 }
 
 /** "LED Strip — strip is on". Windows cuts tooltips at 127 characters. */
-export function trayTooltip(t: TrayText, status: ServiceStatus, state: LedState | null, strips: StripsSettings): string {
+export function trayTooltip(
+  t: TrayText,
+  status: ServiceStatus,
+  state: LedState | null,
+  strips: StripsSettings,
+  syncing: SyncTarget | null = null,
+): string {
   const all = state?.strips ?? []
   let what: string
   if (status.kind !== 'ready') what = t.tooltip.serviceDown
@@ -100,5 +131,6 @@ export function trayTooltip(t: TrayText, status: ServiceStatus, state: LedState 
       what += `; ${t.tooltip.unreachable}: ${names}`
     }
   }
+  if (syncing) what += `, ${t.tooltip.screenColor}`
   return `${APP_NAME} — ${what}`.slice(0, 127)
 }

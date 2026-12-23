@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, nativeTheme, systemPreferences } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeTheme, powerMonitor, screen, systemPreferences } from 'electron'
 import { Channels, type Language } from '@shared/api'
 import { parseWindowsAccent, type AppearanceInfo } from '@shared/appearance'
 import { isAppUrl } from './appUrl'
@@ -12,6 +12,8 @@ import { appearanceInfo, changeStrips, registerIpc } from './ipc'
 import { resolveLanguage } from './language'
 import { APP_USER_MODEL_ID, hasUserDataDir, pinnedUserData } from './identity'
 import { createFileLog } from './logger'
+import { listMonitors, openCaptureWindow } from './captureWindow'
+import { ScreenSync } from './screenSync'
 import { resolveService, spawnService } from './serviceProcess'
 import { readEnvAddress, SettingsStore } from './settings'
 import { computeTabs, flagsOp, toServiceConfig, type StripsSettings } from '@shared/strips'
@@ -45,6 +47,7 @@ const service = resolveService({ isPackaged: app.isPackaged, resourcesPath: proc
 let mainWindow: BrowserWindow | null = null
 let settings: SettingsStore
 let supervisor: Supervisor
+let screenSync: ScreenSync
 let autostart: Autostart
 let tray: TrayController | null = null
 let quitting = false
@@ -87,6 +90,9 @@ function broadcast(channel: string, payload: unknown): void {
 
 const preload = join(__dirname, '../preload/index.js')
 const rendererFile = join(__dirname, '../renderer/index.html')
+/** The hidden page that captures the screen, with a preload of its own (no LED API). */
+const capturePreload = join(__dirname, '../preload/capture.js')
+const captureFile = join(__dirname, '../renderer/capture.html')
 /** The page both windows load: the Vite dev server, or the built index.html. */
 const appUrl = process.env.ELECTRON_RENDERER_URL || pathToFileURL(rendererFile).href
 
@@ -111,22 +117,37 @@ const webPreferences = {
 }
 
 /**
+ * Links must never open inside the app: no new windows, and the window
+ * itself never leaves its page (a link, `location = ...`, a file dropped on
+ * the window). The preload would hand its API to any page.
+ */
+function lockNavigation(win: BrowserWindow, pageUrl: string): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const stayOnPage = (event: Electron.Event, url: string) => {
+    if (isAppUrl(url, pageUrl)) return
+    event.preventDefault()
+    log(`blocked navigation to ${url}`)
+  }
+  win.webContents.on('will-navigate', stayOnPage)
+  win.webContents.on('will-redirect', stayOnPage)
+}
+
+function loadCapturePage(win: BrowserWindow, query: Record<string, string>): void {
+  const dev = process.env.ELECTRON_RENDERER_URL
+  lockNavigation(win, dev || pathToFileURL(captureFile).href)
+  // A failed load is reported by did-fail-load; closing the window while it
+  // loads rejects too, and that is not an error.
+  const loading = dev ? win.loadURL(`${dev}/capture.html?${new URLSearchParams(query)}`) : win.loadFile(captureFile, { query })
+  loading.catch(() => {})
+}
+
+/**
  * Both windows load the same page; `?view=popup` renders the tray panel.
  * `accent` lets the page paint the accent before its first frame; later
  * changes arrive with the `appearance` broadcast.
  */
 function loadView(win: BrowserWindow, view: 'main' | 'popup'): void {
-  // Links must never open inside the app: no new windows, and the window
-  // itself never leaves the app's page (a link, `location = ...`, a file
-  // dropped on the window). The preload would hand the LED API to any page.
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  const stayOnAppPage = (event: Electron.Event, url: string) => {
-    if (isAppUrl(url, appUrl)) return
-    event.preventDefault()
-    log(`blocked navigation to ${url}`)
-  }
-  win.webContents.on('will-navigate', stayOnAppPage)
-  win.webContents.on('will-redirect', stayOnAppPage)
+  lockNavigation(win, appUrl)
   const query = { view, accent: currentAppearance().resolvedAccent }
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?${new URLSearchParams(query)}`)
@@ -279,10 +300,25 @@ function startService(): void {
     onStatus: (status) => {
       log(`service status: ${JSON.stringify(status)}`)
       broadcast(Channels.serviceStatus, status)
+      screenSync.onStatus(status)
       tray?.refresh()
     },
     onState: (state) => {
       broadcast(Channels.state, state)
+      screenSync.onState(state)
+      tray?.refresh()
+    },
+    log,
+  })
+  screenSync = new ScreenSync({
+    request: (cmd, params, timeoutMs) => supervisor.request(cmd, params, timeoutMs),
+    state: () => supervisor.state,
+    monitors: listMonitors,
+    settings: () => settings.current.screenSync,
+    saveSettings: (next) => settings.update({ screenSync: next }),
+    openCapture: (options) => openCaptureWindow({ preload: capturePreload, load: loadCapturePage }, options),
+    onChange: (info) => {
+      broadcast(Channels.screenSync, info)
       tray?.refresh()
     },
     log,
@@ -290,6 +326,7 @@ function startService(): void {
   registerIpc(ipcMain, {
     trustedSender,
     supervisor,
+    screenSync,
     settings,
     // Read on every call, not cached: cheap, and always the current Windows list.
     systemLanguages: () => app.getPreferredSystemLanguages(),
@@ -331,6 +368,15 @@ function setOnlyTabNightLight(enabled: boolean): void {
   changeStrips({ settings, supervisor, onStripsChanged }, flagsOp(tabs[0], { nightLight: enabled }))
 }
 
+/** The tray's screen color checkbox: like Night Light, only with a single tab. */
+async function setOnlyTabScreenColor(on: boolean): Promise<void> {
+  if (!on) return screenSync.stop()
+  const tabs = computeTabs(settings.current)
+  if (tabs.length !== 1) return
+  const [tab] = tabs
+  await screenSync.start(tab.kind === 'group' ? { group: tab.id } : { strip: tab.address })
+}
+
 function createTray(): void {
   const report = (what: string) => (e: unknown) => log(`tray: ${what} failed: ${(e as Error)?.message ?? e}`)
   tray = new TrayController({
@@ -338,12 +384,19 @@ function createTray(): void {
     status: () => supervisor.status,
     state: () => supervisor.state,
     autostart: () => autostart.enabled,
+    syncing: () => screenSync.syncing,
     strips: () => settings.current,
     createPopup,
     log,
     actions: {
       openWindow: showMainWindow,
-      setPower: (on) => void supervisor.request('power', { on, target: { all: true } }).catch(report('power')),
+      setPower: (on) =>
+        void supervisor
+          .request('power', { on, target: { all: true } })
+          .then(() => {
+            if (!on) screenSync.onPowerOff({ all: true })
+          })
+          .catch(report('power')),
       setNightLight: (enabled) => {
         try {
           setOnlyTabNightLight(enabled)
@@ -351,6 +404,7 @@ function createTray(): void {
           report('night light')(e)
         }
       },
+      setScreenColor: (on) => void setOnlyTabScreenColor(on).catch(report('screen color')).finally(() => tray?.refresh()),
       setAutostart: (enabled) =>
         void autostart
           .set(enabled)
@@ -381,6 +435,11 @@ if (!app.requestSingleInstanceLock()) {
     // The Windows accent or app mode changed while we run.
     systemPreferences.on('accent-color-changed', () => publishAppearance())
     nativeTheme.on('updated', () => publishAppearance())
+    // Windows ends every capture when the session is locked (measured).
+    powerMonitor.on('lock-screen', () => screenSync.stop('the session was locked'))
+    screen.on('display-added', () => screenSync.onMonitorsChanged())
+    screen.on('display-removed', () => screenSync.onMonitorsChanged())
+    screen.on('display-metrics-changed', () => screenSync.onMonitorsChanged())
     checkAutostart()
     createTray()
     const hidden = startedHidden(process.argv)

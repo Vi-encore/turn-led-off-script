@@ -8,7 +8,7 @@ import { useToasts } from './useToasts'
 /** What both the main window and the tray panel need to show the controls. */
 export function useControls() {
   const { t } = useI18n()
-  const { service, state, strips } = useLed()
+  const { service, state, strips, screenSync } = useLed()
   const { toasts, show } = useToasts()
   // Recomputed only when the service state, the strips or the language change.
   const views = useMemo(() => tabViews(state, strips, t), [state, strips, t])
@@ -23,5 +23,5 @@ export function useControls() {
       t,
       view?.tab.kind === 'group' ? view : undefined,
     )
-  return { t, service, state, strips, views, toasts, onError, serviceReady, statusOf }
+  return { t, service, state, strips, screenSync, views, toasts, onError, serviceReady, statusOf }
 }

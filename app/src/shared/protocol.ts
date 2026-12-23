@@ -41,6 +41,8 @@ export interface LedState {
   strips: StripState[]
   groups: GroupState[]
   night_light: { active: boolean }
+  /** The target of the running color stream, null when none runs. */
+  stream: Target | null
 }
 
 /** Where a command goes. `all` is accepted only by `power`. */
@@ -82,6 +84,11 @@ export interface Commands {
   set_color: { params: { r: number; g: number; b: number; target: Target }; result: LedState }
   set_brightness: { params: { level: number; target: Target }; result: LedState }
   identify: { params: { address: string }; result: LedState }
+  /** Take a strip or group over with a stream of colors that are not remembered (screen color). */
+  stream_start: { params: { target: Target }; result: LedState }
+  stream_color: { params: { r: number; g: number; b: number }; result: null }
+  /** Give the strips their own color and power back. */
+  stream_stop: { params: undefined; result: LedState }
   scan: { params: { seconds: number }; result: ScanResult[] }
   shutdown: { params: undefined; result: null }
 }
@@ -95,6 +102,7 @@ export type ServiceErrorCode =
   | 'not_connected'
   | 'no_device'
   | 'bluetooth_unavailable'
+  | 'no_stream'
   | 'internal_error'
 
 /** Errors produced by the app itself, not by the service. */

@@ -63,6 +63,7 @@ describe('SettingsStore', () => {
     expect(loaded.strips).toEqual([strip({ name: 'Table' })])
     expect(loaded.language).toBe('en')
     expect(loaded.trayHintShown).toBe(true)
+    expect(loaded.screenSync).toEqual(DEFAULT_SETTINGS.screenSync)
   })
 
   it('replaces an invalid theme or accent with the default', () => {
@@ -70,6 +71,13 @@ describe('SettingsStore', () => {
     const loaded = new SettingsStore(file).load()
     expect(loaded.theme).toBe(DEFAULT_SETTINGS.theme)
     expect(loaded.accent).toBe(DEFAULT_SETTINGS.accent)
+  })
+
+  it('remembers the screen color settings, and replaces invalid ones', () => {
+    new SettingsStore(file).update({ screenSync: { mode: 'fast', displayId: '42', warmth: 85 } })
+    expect(new SettingsStore(file).load().screenSync).toEqual({ mode: 'fast', displayId: '42', warmth: 85 })
+    new SettingsStore(file).update({ screenSync: { mode: 'disco', displayId: 7, warmth: 101 } as never })
+    expect(new SettingsStore(file).load().screenSync).toEqual(DEFAULT_SETTINGS.screenSync)
   })
 
   it('keeps "system" as the accent', () => {

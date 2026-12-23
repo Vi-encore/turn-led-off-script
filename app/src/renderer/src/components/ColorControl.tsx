@@ -11,12 +11,14 @@ interface Props {
   /** A group whose strips have different colors. */
   mixed?: boolean
   disabled: boolean
+  /** The screen sets the color now: a note takes the place of the picker. */
+  followsScreen?: boolean
   /** Smaller, without a card: inside a list row. */
   compact?: boolean
   onError(error: unknown): void
 }
 
-export function ColorControl({ target, color, mixed = false, disabled, compact = false, onError }: Props) {
+export function ColorControl({ target, color, mixed = false, disabled, followsScreen = false, compact = false, onError }: Props) {
   const { t } = useI18n()
   const [value, change] = useLiveControl<RgbObject>(
     toObject(color),
@@ -42,9 +44,13 @@ export function ColorControl({ target, color, mixed = false, disabled, compact =
       </div>
       {/* react-colorful has no `disabled` prop: an inert wrapper blocks input
           and keeps it out of keyboard focus while the strip is not connected. */}
-      <div className={`picker ${compact ? 'picker-small' : ''}`} inert={disabled}>
-        <RgbColorPicker color={value} onChange={change} />
-      </div>
+      {followsScreen ? (
+        <div className="hint">{t.screenSync.colorNote}</div>
+      ) : (
+        <div className={`picker ${compact ? 'picker-small' : ''}`} inert={disabled}>
+          <RgbColorPicker color={value} onChange={change} />
+        </div>
+      )}
     </section>
   )
 }
